@@ -11,6 +11,8 @@ junit = "4.13.2"
 # The same release the Mac and iPhone apps and the Python server run
 # (JetlinkKit/Sources/JetlinkKit/Pinned.swift). QNN is built into this one.
 onnxruntime = "1.29.0"
+# Newer QNN runtime adds Hexagon v85 stubs (needed for v83 SoCs).
+qnn-runtime = "2.53.0"
 # LiteRT's C runtime, GPU accelerator, and Google Tensor NPU runtime. The same
 # release as JL_LITERT_VERSION's Android value in
 # JetlinkKit/Sources/CLiteRt/include/jl_litert.h, which names the artifacts.
@@ -33,6 +35,7 @@ kotlinx-coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutine
 kotlinx-coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "serialization" }
 onnxruntime-qnn = { module = "com.microsoft.onnxruntime:onnxruntime-android-qnn", version.ref = "onnxruntime" }
+qnn-runtime = { module = "com.qualcomm.qti:qnn-runtime", version.ref = "qnn-runtime" }
 litert = { module = "com.google.ai.edge.litert:litert", version.ref = "litert" }
 litert-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "litert" }
 # The same release's Google Tensor dispatch library and on-device compiler plugin.

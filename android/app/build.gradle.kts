@@ -116,6 +116,13 @@ val litertAars: Configuration by configurations.creating {
     isTransitive = false
 }
 
+configurations.all {
+    // ORT 1.29 pulls qnn-runtime 2.42 (HTP stubs only up to v81).
+    // Snapdragon 8 Elite Gen 6 is Hexagon v83 and needs the v85 stubs
+    // shipped in 2.53; otherwise QNN SetupBackend fails with INVALID_CONFIG.
+    resolutionStrategy.force("com.qualcomm.qti:qnn-runtime:2.53.0")
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

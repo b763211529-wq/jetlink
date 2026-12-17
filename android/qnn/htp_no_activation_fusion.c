@@ -169,9 +169,14 @@ static void initialize(void) {
   for (uint32_t i = 0; i < count; ++i) {
     const QnnInterface_t *p = list[i];
     if (p == NULL || p->backendId != QNN_BACKEND_ID_HTP) continue;
-    if (p->apiVersion.coreApiVersion.major != 2 || p->apiVersion.coreApiVersion.minor != QNN_API_MINOR) {
-      __android_log_print(ANDROID_LOG_ERROR, "jetlink", "libQnnHtp.so offers QNN API %u.%u; this wrapper knows 2.%d",
-                          p->apiVersion.coreApiVersion.major, p->apiVersion.coreApiVersion.minor, QNN_API_MINOR);
+    // QNN core API only appends functions: ORT 1.29 is built for 2.32 and
+    // reads the first 71 slots, so newer runtimes (e.g. 2.53 for Hexagon v83)
+    // are safe. Accept anything >= the 2.26 ORT itself requires, and log it.
+    __android_log_print(ANDROID_LOG_INFO, "jetlink", "libQnnHtp.so offers QNN API %u.%u (wrapper built for 2.%d)",
+                        p->apiVersion.coreApiVersion.major, p->apiVersion.coreApiVersion.minor, QNN_API_MINOR);
+    if (p->apiVersion.coreApiVersion.major != 2 || p->apiVersion.coreApiVersion.minor < 26) {
+      __android_log_print(ANDROID_LOG_ERROR, "jetlink", "QNN API %u.%u too old, need >= 2.26",
+                          p->apiVersion.coreApiVersion.major, p->apiVersion.coreApiVersion.minor);
       return;
     }
     if (p->fns[IDX_CONTEXT_FREE] == NULL || p->fns[IDX_GRAPH_CREATE] == NULL) return;
