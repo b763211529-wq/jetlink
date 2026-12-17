@@ -105,6 +105,15 @@ class ProcessorTest {
     }
 
     @Test
+    fun theNewestSnapdragonsAreKnownAndPastTheNpuThreshold() {
+        assertEquals("Snapdragon 8 Elite Gen 6" to 83, Chip.knownSnapdragon("SM8950"))
+        assertEquals("Snapdragon 8 Elite Extreme Gen 6" to 83, Chip.knownSnapdragon("SM8975"))
+        // Automatic sends a Snapdragon to the NPU from Hexagon v73 on; the Gen 6s qualify.
+        assertTrue(Chip.knownSnapdragon("SM8975")!!.second >= 73)
+        assertEquals(null, Chip.knownSnapdragon("SM9999"))
+    }
+
+    @Test
     fun aTensorsGenerationComesFromItsSocModel() {
         assertEquals(5, Chip.tensorGeneration("Tensor G5"))
         assertEquals(3, Chip.tensorGeneration("Tensor G3"))
