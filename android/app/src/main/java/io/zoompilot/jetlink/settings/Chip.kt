@@ -33,8 +33,16 @@ object Chip {
     /** What Automatic runs on here. */
     val automatic: Processor by lazy { Processor.automatic(hasTensorNpu, hasSnapdragonNpu, isEmulator) }
 
-    /** A Snapdragon whose NPU passes the parity check: Hexagon v73 (8 Gen 2) or later. */
-    val hasSnapdragonNpu: Boolean by lazy { isQualcomm && (hexagon ?: 0) >= 73 }
+    /** A Snapdragon whose NPU QNN can start and has passed the parity check. */
+    val hasSnapdragonNpu: Boolean by lazy { isQualcomm && qnnNpuSupported(model) }
+
+    /**
+     * A Snapdragon whose NPU onnxruntime 1.29 QNN has been verified with:
+     * Hexagon v73 through v81. Gen 6 (v83) is recognized but QNN fails to
+     * create a device on it (`QNN_DEVICE_ERROR_INVALID_CONFIG`), so it stays
+     * on LiteRT GPU until QNN supports it.
+     */
+    fun qnnNpuSupported(socModel: String): Boolean = (knownSnapdragon(socModel)?.second ?: 0) in 73..81
 
     val isEmulator: Boolean
         get() = Build.HARDWARE.contains("ranchu") || Build.HARDWARE.contains("goldfish") || Build.PRODUCT.contains("sdk")

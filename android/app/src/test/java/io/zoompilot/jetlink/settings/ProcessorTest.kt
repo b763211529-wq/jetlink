@@ -105,11 +105,16 @@ class ProcessorTest {
     }
 
     @Test
-    fun theNewestSnapdragonsAreKnownAndPastTheNpuThreshold() {
+    fun theNewestSnapdragonsAreKnownButGen6StaysOnGpu() {
         assertEquals("Snapdragon 8 Elite Gen 6" to 83, Chip.knownSnapdragon("SM8950"))
         assertEquals("Snapdragon 8 Elite Extreme Gen 6" to 83, Chip.knownSnapdragon("SM8975"))
-        // Automatic sends a Snapdragon to the NPU from Hexagon v73 on; the Gen 6s qualify.
-        assertTrue(Chip.knownSnapdragon("SM8975")!!.second >= 73)
+        // QNN 1.29 cannot create its device on Gen 6; Automatic must pick GPU there.
+        assertTrue(Chip.qnnNpuSupported("SM8550"))
+        assertTrue(Chip.qnnNpuSupported("SM8750"))
+        assertTrue(Chip.qnnNpuSupported("SM8850"))
+        assertFalse(Chip.qnnNpuSupported("SM8950"))
+        assertFalse(Chip.qnnNpuSupported("SM8975"))
+        assertFalse(Chip.qnnNpuSupported("SM9999"))
         assertEquals(null, Chip.knownSnapdragon("SM9999"))
     }
 
