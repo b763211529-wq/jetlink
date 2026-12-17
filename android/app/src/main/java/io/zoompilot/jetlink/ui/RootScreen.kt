@@ -57,10 +57,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 enum class Tab(val title: String, val icon: ImageVector) {
-    Status("Status", Icons.Filled.Speed),
-    Models("Models", Icons.Filled.Inventory2),
-    Benchmark("Benchmark", Icons.Filled.Timer),
-    Settings("Settings", Icons.Filled.Settings),
+    Status("状态", Icons.Filled.Speed),
+    Models("模型", Icons.Filled.Inventory2),
+    Benchmark("基准测试", Icons.Filled.Timer),
+    Settings("设置", Icons.Filled.Settings),
 }
 
 /** A screen pushed over the tabs. */
@@ -192,10 +192,10 @@ private fun ShutdownAlert(requests: Int) {
     if (requests > seen) {
         AlertDialog(
             onDismissRequest = { seen = requests },
-            title = { Text("Comma Asked to Shut Down") },
+            title = { Text("comma 请求关机") },
             // the reason the comma gave is in Logs
-            text = { Text("Jetlink can't turn off your phone, but you can close the app.") },
-            confirmButton = { TextButton(onClick = { seen = requests }) { Text("OK") } },
+            text = { Text("Jetlink 无法关闭你的手机，但你可以关闭本应用。") },
+            confirmButton = { TextButton(onClick = { seen = requests }) { Text("确定") } },
         )
     }
 }

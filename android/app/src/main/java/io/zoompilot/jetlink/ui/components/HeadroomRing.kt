@@ -61,9 +61,9 @@ fun HeadroomRing(p99: Double?, modifier: Modifier = Modifier, lineWidth: Dp = 22
         label = "headroom",
     )
     val description = if (p99 == null || room == null) {
-        "No frames yet"
+        "暂无帧"
     } else {
-        "${Format.headroomText(p99)} of ${BUDGET_MS.toInt()} milliseconds. ${room.title}."
+        "${Format.headroomText(p99)}，共 ${BUDGET_MS.toInt()} 毫秒。${room.title}。"
     }
     Box(
         modifier.aspectRatio(1f).clearAndSetSemantics { contentDescription = description },
@@ -113,7 +113,7 @@ fun HeadroomRing(p99: Double?, modifier: Modifier = Modifier, lineWidth: Dp = 22
                     )
                     Spacer(Modifier.width(4.dp))
                     Text(
-                        if (headroom >= 0) "ms" else "ms over",
+                        if (headroom >= 0) "ms" else "ms 超出",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.secondaryText,
@@ -129,7 +129,7 @@ fun HeadroomRing(p99: Double?, modifier: Modifier = Modifier, lineWidth: Dp = 22
             } else {
                 Text("--", fontSize = big, fontWeight = FontWeight.Bold, color = colors.tertiaryText)
                 Text(
-                    "No Frames",
+                    "暂无帧",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.secondaryText,

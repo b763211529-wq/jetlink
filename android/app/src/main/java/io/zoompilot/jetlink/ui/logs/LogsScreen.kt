@@ -67,7 +67,7 @@ fun LogsScreen(graph: AppGraph, back: () -> Unit) {
         share = {
             scope.launch {
                 val file = withContext(Dispatchers.IO) { logFile(context, lines) }
-                shareFile(context, file, "text/plain", "Jetlink Logs")
+                shareFile(context, file, "text/plain", "Jetlink 日志")
             }
         },
         clear = graph.server::clearLogs,
@@ -93,11 +93,11 @@ fun LogsContent(lines: List<String>, back: () -> Unit, share: () -> Unit, clear:
         if (follow && lines.isNotEmpty()) list.scrollToItem(lines.lastIndex)
     }
     PushedScreen(
-        "Logs",
+        "日志",
         back,
         actions = {
-            IconButton(onClick = share, enabled = lines.isNotEmpty()) { Icon(Icons.Filled.Share, contentDescription = "Share") }
-            IconButton(onClick = clear, enabled = lines.isNotEmpty()) { Icon(Icons.Filled.Delete, contentDescription = "Clear") }
+            IconButton(onClick = share, enabled = lines.isNotEmpty()) { Icon(Icons.Filled.Share, contentDescription = "分享") }
+            IconButton(onClick = clear, enabled = lines.isNotEmpty()) { Icon(Icons.Filled.Delete, contentDescription = "清除") }
         },
     ) { padding ->
         Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
@@ -108,7 +108,7 @@ fun LogsContent(lines: List<String>, back: () -> Unit, share: () -> Unit, clear:
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(Icons.Filled.Description, contentDescription = null, tint = colors.secondaryText, modifier = Modifier.size(48.dp))
-                    Text("No Logs", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("暂无日志", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 }
             } else {
                 SelectionContainer {

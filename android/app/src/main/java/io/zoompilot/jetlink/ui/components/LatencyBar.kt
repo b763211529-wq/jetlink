@@ -45,7 +45,7 @@ fun LatencyBreakdown(stats: Stats, modifier: Modifier = Modifier, compact: Boole
     val colors = JetlinkTheme.colors
     val stages = stats.stagesMs ?: Stages()
     val mean = stats.servedMs?.mean ?: 0.0
-    val description = "Average ${Format.ms(mean)}: " +
+    val description = "平均 ${Format.ms(mean)}：" +
         FrameStage.entries.joinToString(", ") { "${it.title} ${Format.ms(it.value(stages))}" }
     Column(
         modifier.clearAndSetSemantics { contentDescription = description },
@@ -60,7 +60,7 @@ fun LatencyBreakdown(stats: Stats, modifier: Modifier = Modifier, compact: Boole
             )
             Spacer(Modifier.width(4.dp))
             Text(
-                "ms avg",
+                "ms 均值",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.secondaryText,

@@ -116,7 +116,7 @@ private fun Banners(state: StatusState) {
 
 @Composable
 private fun AllowUsbBanner() {
-    WarningBanner("Allow USB: tap OK when Android asks, and tick Always open.")
+    WarningBanner("允许 USB 访问：当 Android 询问时点按“确定”，并勾选“始终允许”。")
 }
 
 @Composable
@@ -129,10 +129,10 @@ private fun Cards(state: StatusState, layout: CardLayout, actions: StatusActions
             if (serving != null) {
                 LatencyCard(serving)
                 if (state.history.size > 1) HistoryCard(state)
-                SectionHeader("Link", detail = state.medium?.title)
+                SectionHeader("连接", detail = state.medium?.title)
                 LinkTiles(serving)
             }
-            SectionHeader("Phone")
+            SectionHeader("手机")
             DeviceTiles(state)
         }
         CardLayout.Sideways -> Row(horizontalArrangement = spacing) {
@@ -156,10 +156,10 @@ private fun Cards(state: StatusState, layout: CardLayout, actions: StatusActions
             Column(Modifier.weight(1f), verticalArrangement = spacing) {
                 if (serving != null) {
                     if (state.history.size > 1) HistoryCard(state)
-                    SectionHeader("Link", detail = state.medium?.title)
+                    SectionHeader("连接", detail = state.medium?.title)
                     LinkTiles(serving)
                 }
-                SectionHeader("Phone")
+                SectionHeader("手机")
                 DeviceTiles(state)
             }
         }
@@ -168,14 +168,14 @@ private fun Cards(state: StatusState, layout: CardLayout, actions: StatusActions
 
 @Composable
 private fun LatencyCard(recent: Stats, compact: Boolean = false) {
-    SummaryCard("Latency", Icons.Filled.Timer, JetlinkTheme.colors.info, trailing = "Last 10 s") {
+    SummaryCard("延迟", Icons.Filled.Timer, JetlinkTheme.colors.info, trailing = "最近 10 秒") {
         LatencyBreakdown(recent, compact = compact)
     }
 }
 
 @Composable
 private fun HistoryCard(state: StatusState) {
-    SummaryCard("History", Icons.AutoMirrored.Filled.ShowChart, JetlinkTheme.colors.purple, trailing = "2 min") {
+    SummaryCard("历史记录", Icons.AutoMirrored.Filled.ShowChart, JetlinkTheme.colors.purple, trailing = "2 分钟") {
         HistoryChart(state.history)
     }
 }
@@ -185,14 +185,14 @@ private fun LinkTiles(recent: Stats) {
     val colors = JetlinkTheme.colors
     MetricRow {
         MetricTile(
-            "Frame Rate", Icons.Filled.Speed, colors.teal, Format.decimal(recent.fps), tile(),
+            "帧率", Icons.Filled.Speed, colors.teal, Format.decimal(recent.fps), tile(),
             unit = "fps",
-            note = if (recent.fps < 18) "Below 20" else null,
+            note = if (recent.fps < 18) "低于 20" else null,
             noteColor = colors.warning,
         )
         MetricTile(
-            "Slow Frames", Icons.Filled.SlowMotionVideo, colors.pink, Format.integer(recent.slow), tile(),
-            note = if (recent.slow > 0) "Over 60 ms" else null,
+            "慢帧", Icons.Filled.SlowMotionVideo, colors.pink, Format.integer(recent.slow), tile(),
+            note = if (recent.slow > 0) "超过 60 ms" else null,
             noteColor = colors.bad,
         )
     }
@@ -206,12 +206,12 @@ private fun DeviceTiles(state: StatusState) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MetricRow {
             MetricTile(
-                "Temperature", thermal.icon, colors.orange, thermal.title, tile(),
+                "温度", thermal.icon, colors.orange, thermal.title, tile(),
                 note = DeviceText.temperatureNote(health),
                 noteColor = colors.tone(thermal.tone),
             )
             MetricTile(
-                "Battery", batteryIcon(health), colors.good, DeviceText.batteryValue(health), tile(),
+                "电池", batteryIcon(health), colors.good, DeviceText.batteryValue(health), tile(),
                 unit = if (health.batteryLevel == null) null else "%",
                 note = DeviceText.powerText(health),
                 noteColor = colors.tone(DeviceText.batteryTone(health)),
@@ -219,14 +219,14 @@ private fun DeviceTiles(state: StatusState) {
         }
         MetricRow {
             MetricTile(
-                "Memory", Icons.Filled.Memory, colors.indigo, DeviceText.memoryValue(health), tile(),
+                "内存", Icons.Filled.Memory, colors.indigo, DeviceText.memoryValue(health), tile(),
                 unit = if (health.availableMemory > 0) "GB" else null,
                 note = DeviceText.memoryNote(health),
                 noteColor = colors.tone(DeviceText.memoryTone(health)),
             )
             MetricTile(
-                "Link", if (state.medium == null) Icons.Filled.LinkOff else Icons.Filled.Cable, colors.teal,
-                state.medium?.title ?: "None", tile(),
+                "连接", if (state.medium == null) Icons.Filled.LinkOff else Icons.Filled.Cable, colors.teal,
+                state.medium?.title ?: "无", tile(),
                 note = state.linkNote,
                 noteColor = if (state.medium?.slow == true) colors.warning else null,
             )

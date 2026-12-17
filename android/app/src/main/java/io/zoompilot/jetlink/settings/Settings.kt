@@ -20,7 +20,7 @@ enum class Backend(val id: String) {
  */
 enum class Processor(val backend: Backend, val device: String, val title: String) {
     /** The phone's NPU where Jetlink has one for it, else the GPU ([automatic]). */
-    Auto(Backend.LiteRt, "auto", "Automatic"),
+    Auto(Backend.LiteRt, "auto", "自动"),
 
     /**
      * The whole model on the NPU, prepared as the iPhone's. QNN, a Snapdragon's: the fastest
@@ -65,7 +65,7 @@ enum class Processor(val backend: Backend, val device: String, val title: String
     fun summary(accelerator: String?, automatic: Processor = Chip.automatic): String {
         val runsOn = if (fellBack(accelerator, automatic)) hardwareOf(accelerator)!! else resolved(automatic).title
         return when {
-            this == Auto -> "Automatic ($runsOn)"
+            this == Auto -> "自动（$runsOn）"
             fellBack(accelerator, automatic) -> "$title ($runsOn)"
             else -> title
         }

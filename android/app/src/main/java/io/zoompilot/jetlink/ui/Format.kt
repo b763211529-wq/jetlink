@@ -30,9 +30,9 @@ enum class Tone { Neutral, Info, Good, Warning, Bad }
 
 /** The room left in the frame budget at P99. */
 enum class Room(val title: String, val tone: Tone) {
-    Plenty("Good", Tone.Good),
-    Tight("Tight", Tone.Warning),
-    Over("Over Budget", Tone.Bad);
+    Plenty("充足", Tone.Good),
+    Tight("偏紧", Tone.Warning),
+    Over("超出预算", Tone.Bad);
 
     companion object {
         fun of(headroomMs: Double): Room = when {
@@ -47,12 +47,12 @@ enum class Room(val title: String, val tone: Tone) {
 
 /** Fast enough, tight, or too slow: the benchmark's answer, as on the iPhone and the Mac. */
 enum class Verdict(val title: String, val detail: String, val tone: Tone) {
-    Good("Fast Enough", "Room for the cable in the 50 ms budget.", Tone.Good),
-    Tight("Tight", "Little room left for the cable.", Tone.Warning),
-    Slow("Too Slow", "Misses 20 frames a second.", Tone.Bad),
+    Good("足够快", "50 ms 预算内还有余量供线材传输。", Tone.Good),
+    Tight("偏紧", "留给线材的余量很少。", Tone.Warning),
+    Slow("太慢", "每秒会丢失 20 帧。", Tone.Bad),
 
     /** Stopped before a frame was measured. */
-    None("No Frames", "Stopped before a frame was measured.", Tone.Neutral);
+    None("无帧数据", "在测量到帧之前已停止。", Tone.Neutral);
 
     companion object {
         fun of(p99: Double, over50: Int = 0): Verdict = when {
@@ -72,13 +72,13 @@ enum class Verdict(val title: String, val detail: String, val tone: Tone) {
 
 /** How warm the phone is, from the word the server and DeviceMonitor use. */
 enum class Thermal(val title: String, val tone: Tone) {
-    Nominal("Normal", Tone.Neutral),
-    Fair("Warm", Tone.Neutral),
-    Serious("Hot", Tone.Warning),
-    Critical("Critical", Tone.Bad);
+    Nominal("正常", Tone.Neutral),
+    Fair("微热", Tone.Neutral),
+    Serious("高温", Tone.Warning),
+    Critical("严重", Tone.Bad);
 
     /** Said only when the heat costs frames. */
-    val note: String? get() = if (this == Serious || this == Critical) "Throttling" else null
+    val note: String? get() = if (this == Serious || this == Critical) "已降频" else null
 
     companion object {
         /** nominal, fair, serious or critical; anything else reads as fair, as on the iPhone. */
@@ -93,10 +93,10 @@ enum class Thermal(val title: String, val tone: Tone) {
 
 /** The four places a frame's time goes, in the order they happen. */
 enum class FrameStage(val title: String) {
-    Input("Input"),
-    Model("Model"),
-    Other("Other"),
-    Send("Send");
+    Input("输入"),
+    Model("模型"),
+    Other("其他"),
+    Send("发送");
 
     fun value(stages: Stages): Double = when (this) {
         Input -> stages.queue
@@ -144,22 +144,22 @@ object Format {
     /** "18.4 ms headroom", or "3.2 ms over" once P99 is past the budget. */
     fun headroomText(p99: Double): String {
         val room = BUDGET_MS - p99
-        return if (room >= 0) "${ms(room)} headroom" else "${ms(-room)} over"
+        return if (room >= 0) "${ms(room)} 余量" else "${ms(-room)} 超出"
     }
 
     /** The server's stage names in plain English. */
     fun stageName(stage: String?): String = when (stage) {
-        "upload" -> "Receiving"
-        "patch" -> "Preparing"
-        "parse" -> "Reading"
-        "convert" -> "Converting"
-        "compile" -> "Compiling"
-        "build" -> "Building"
-        "save" -> "Saving"
-        "load" -> "Loading"
-        "warm" -> "Warming Up"
-        "failed" -> "Failed"
-        else -> "Working"
+        "upload" -> "接收中"
+        "patch" -> "准备中"
+        "parse" -> "读取中"
+        "convert" -> "转换中"
+        "compile" -> "编译中"
+        "build" -> "构建中"
+        "save" -> "保存中"
+        "load" -> "加载中"
+        "warm" -> "预热中"
+        "failed" -> "失败"
+        else -> "处理中"
     }
 
     /**

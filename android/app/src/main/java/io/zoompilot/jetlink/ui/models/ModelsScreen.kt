@@ -142,11 +142,11 @@ fun ModelsScreen(graph: AppGraph) {
         containerColor = JetlinkTheme.colors.grouped,
         topBar = {
             TopAppBar(
-                title = { Text("Models", fontWeight = FontWeight.Bold) },
+                title = { Text("模型", fontWeight = FontWeight.Bold) },
                 actions = {
-                    IconButton(onClick = refresh) { Icon(Icons.Filled.Refresh, contentDescription = "Refresh") }
+                    IconButton(onClick = refresh) { Icon(Icons.Filled.Refresh, contentDescription = "刷新") }
                     IconButton(onClick = { picker.launch(arrayOf("*/*")) }) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add Model File")
+                        Icon(Icons.Filled.Add, contentDescription = "添加模型文件")
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -168,27 +168,27 @@ fun ModelsScreen(graph: AppGraph) {
     when (val item = confirmation) {
         is Confirmation.Delete -> AlertDialog(
             onDismissRequest = { confirmation = null },
-            title = { Text("Delete ${item.row.title}?") },
-            text = { Text("You can download it again later.") },
+            title = { Text("删除 ${item.row.title}？") },
+            text = { Text("之后可以重新下载。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmation = null
                     item.row.sha256?.let { sha -> run { graph.server.forget(sha, artifacts = true, model = true) } }
-                }) { Text("Delete", color = JetlinkTheme.colors.bad) }
+                }) { Text("删除", color = JetlinkTheme.colors.bad) }
             },
-            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } },
         )
         is Confirmation.Switch -> AlertDialog(
             onDismissRequest = { confirmation = null },
-            title = { Text("Use ${item.row.title}?") },
-            text = { Text("The comma uses its small model until this one is ready.") },
+            title = { Text("使用 ${item.row.title}？") },
+            text = { Text("comma 会继续使用其小模型，直到该模型就绪。") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmation = null
                     run { useModel(graph, item.row) }
-                }) { Text("Use Model") }
+                }) { Text("使用模型") }
             },
-            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } },
         )
         null -> {}
     }
@@ -196,9 +196,9 @@ fun ModelsScreen(graph: AppGraph) {
     error?.let { message ->
         AlertDialog(
             onDismissRequest = { error = null },
-            title = { Text("Couldn't Complete") },
+            title = { Text("无法完成") },
             text = { Text(Format.sentence(message)) },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("OK") } },
+            confirmButton = { TextButton(onClick = { error = null }) { Text("确定") } },
         )
     }
 }
@@ -222,9 +222,9 @@ fun ModelsContent(snapshot: Snapshot, actions: ModelActions, modifier: Modifier 
     ) {
         item("available") {
             FormSection(
-                "Available",
+                "可用",
                 footer = if (catalogError != null) {
-                    { FooterNote("Couldn't refresh. Pull down to try again.", warning = true) }
+                    { FooterNote("无法刷新。下拉重试。", warning = true) }
                 } else {
                     null
                 },
@@ -237,7 +237,7 @@ fun ModelsContent(snapshot: Snapshot, actions: ModelActions, modifier: Modifier 
         }
         if (imports.isNotEmpty()) {
             item("adding") {
-                FormSection("Adding") {
+                FormSection("添加中") {
                     imports.forEachIndexed { index, import ->
                         if (index > 0) RowDivider()
                         ImportRow(import)
@@ -246,10 +246,10 @@ fun ModelsContent(snapshot: Snapshot, actions: ModelActions, modifier: Modifier 
             }
         }
         if (sections.added.isNotEmpty()) {
-            item("added") { FormSection("Added") { Rows(sections.added, actions) } }
+            item("added") { FormSection("已添加") { Rows(sections.added, actions) } }
         }
         if (sections.uploaded.isNotEmpty()) {
-            item("uploaded") { FormSection("Uploaded") { Rows(sections.uploaded, actions) } }
+            item("uploaded") { FormSection("已上传") { Rows(sections.uploaded, actions) } }
         }
         ModelRules.diskLine(snapshot)?.let { line ->
             item("disk") {
@@ -284,12 +284,12 @@ private fun CatalogPlaceholder(failed: Boolean, retry: () -> Unit) {
         if (failed) {
             Icon(Icons.Filled.Warning, contentDescription = null, tint = colors.secondaryText, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("Couldn't Load", color = colors.secondaryText, modifier = Modifier.weight(1f))
-            OutlinedButton(onClick = retry) { Text("Try Again") }
+            Text("无法加载", color = colors.secondaryText, modifier = Modifier.weight(1f))
+            OutlinedButton(onClick = retry) { Text("重试") }
         } else {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             Spacer(Modifier.width(10.dp))
-            Text("Loading…", color = colors.secondaryText)
+            Text("加载中…", color = colors.secondaryText)
         }
     }
 }
@@ -324,7 +324,7 @@ fun ModelRowView(row: ModelRow, actions: ModelActions) {
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false),
                 )
-                if (row.isDefault) Tag("Default", MaterialTheme.colorScheme.primary)
+                if (row.isDefault) Tag("默认", MaterialTheme.colorScheme.primary)
                 if (row.isRequestedByComma) Tag("Comma", colors.info)
             }
             Text(
@@ -342,7 +342,7 @@ fun ModelRowView(row: ModelRow, actions: ModelActions) {
         Box {
             when (action) {
                 RowAction.InUse -> IconButton(onClick = { menu = true }) {
-                    Icon(Icons.Filled.CheckCircle, contentDescription = "In Use", tint = colors.good, modifier = Modifier.size(28.dp))
+                    Icon(Icons.Filled.CheckCircle, contentDescription = "使用中", tint = colors.good, modifier = Modifier.size(28.dp))
                 }
                 RowAction.Stop -> IconButton(onClick = { actions.cancel(row) }) {
                     ProgressRing(row.status.frac, stoppable = true)
@@ -356,9 +356,9 @@ fun ModelRowView(row: ModelRow, actions: ModelActions) {
                 ) {
                     Text(
                         when (action) {
-                            RowAction.Get -> "Get"
-                            RowAction.Retry -> "Retry"
-                            else -> "Use"
+                            RowAction.Get -> "获取"
+                            RowAction.Retry -> "重试"
+                            else -> "使用"
                         },
                         fontWeight = FontWeight.Bold,
                     )
@@ -371,7 +371,7 @@ fun ModelRowView(row: ModelRow, actions: ModelActions) {
         }
         if (hasMenu && action != RowAction.InUse) {
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "更多") }
                 RowMenu(menu, { menu = false }, row, canDelete, actions)
             }
         }
@@ -382,14 +382,14 @@ fun ModelRowView(row: ModelRow, actions: ModelActions) {
 private fun RowMenu(expanded: Boolean, dismiss: () -> Unit, row: ModelRow, canDelete: Boolean, actions: ModelActions) {
     DropdownMenu(expanded = expanded, onDismissRequest = dismiss) {
         if (row.status.kind == "downloading") {
-            DropdownMenuItem(text = { Text("Stop Download") }, onClick = { dismiss(); actions.cancel(row) })
+            DropdownMenuItem(text = { Text("停止下载") }, onClick = { dismiss(); actions.cancel(row) })
         }
         if (row.status.kind == "loaded") {
-            DropdownMenuItem(text = { Text("Stop Using") }, onClick = { dismiss(); actions.unload() })
+            DropdownMenuItem(text = { Text("停止使用") }, onClick = { dismiss(); actions.unload() })
         }
         if (canDelete) {
             DropdownMenuItem(
-                text = { Text("Delete", color = JetlinkTheme.colors.bad) },
+                text = { Text("删除", color = JetlinkTheme.colors.bad) },
                 onClick = { dismiss(); actions.delete(row) },
             )
         }

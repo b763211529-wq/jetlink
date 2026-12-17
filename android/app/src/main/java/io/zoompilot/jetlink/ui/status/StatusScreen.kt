@@ -115,7 +115,7 @@ fun StatusScaffold(state: StatusState, actions: StatusActions, openLogs: () -> U
                     }
                 },
                 actions = {
-                    IconButton(onClick = openLogs) { Icon(Icons.Filled.Description, contentDescription = "Logs") }
+                    IconButton(onClick = openLogs) { Icon(Icons.Filled.Description, contentDescription = "日志") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.grouped, scrolledContainerColor = colors.grouped),
             )

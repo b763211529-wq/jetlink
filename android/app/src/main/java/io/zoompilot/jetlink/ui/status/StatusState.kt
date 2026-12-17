@@ -79,18 +79,18 @@ data class StatusState(
 
     /** One word or two for where things stand, and what it means. */
     enum class Summary(val title: String, val tone: Tone) {
-        Failed("Stopped", Tone.Bad),
-        Starting("Starting", Tone.Info),
-        Stopped("Stopped", Tone.Neutral),
-        Preparing("Preparing Model", Tone.Info),
-        Loading("Loading Model", Tone.Info),
-        ModelFailed("Model Failed", Tone.Bad),
-        AllowUsb("Allow USB", Tone.Warning),
-        Connected("Connected", Tone.Good),
-        ConnectedSlow("Connected", Tone.Warning),
-        NoModel("No Model", Tone.Warning),
-        Waiting("Waiting for Comma", Tone.Neutral),
-        Disconnected("Disconnected", Tone.Warning),
+        Failed("已停止", Tone.Bad),
+        Starting("启动中", Tone.Info),
+        Stopped("已停止", Tone.Neutral),
+        Preparing("正在准备模型", Tone.Info),
+        Loading("正在加载模型", Tone.Info),
+        ModelFailed("模型加载失败", Tone.Bad),
+        AllowUsb("允许 USB 访问", Tone.Warning),
+        Connected("已连接", Tone.Good),
+        ConnectedSlow("已连接", Tone.Warning),
+        NoModel("无模型", Tone.Warning),
+        Waiting("等待 comma 连接", Tone.Neutral),
+        Disconnected("已断开连接", Tone.Warning),
     }
 
     val summary: Summary
@@ -125,7 +125,7 @@ data class StatusState(
             val summary = summary
             val medium = medium
             return if ((summary == Summary.Connected || summary == Summary.ConnectedSlow) && medium != null) {
-                "Connected over ${medium.title}"
+                "已通过 ${medium.title} 连接"
             } else {
                 summary.title
             }
@@ -144,13 +144,13 @@ data class StatusState(
     /** Under the Link tile: why there is none, or that a slow one costs frames. */
     val linkNote: String
         get() {
-            val medium = medium ?: return if (usb is UsbState.Attached) "Connecting" else "Waiting"
-            return if (medium.slow) "Slow, use USB 3" else "Connected"
+            val medium = medium ?: return if (usb is UsbState.Attached) "连接中" else "等待中"
+            return if (medium.slow) "速度较慢，请使用 USB 3" else "已连接"
         }
 
     /** Under Waiting for Comma. */
     val waitingDescription: String
-        get() = if (usb is UsbState.Attached) "Connecting over USB." else "Plug in the comma."
+        get() = if (usb is UsbState.Attached) "正在通过 USB 连接。" else "请连接 comma 设备。"
 }
 
 /** The Phone tiles' words, from DeviceHealth. */
@@ -159,16 +159,16 @@ object DeviceText {
 
     /** "Throttling" when the heat costs frames, else the battery's temperature. */
     fun temperatureNote(health: DeviceHealth): String? =
-        thermal(health).note ?: health.batteryTemp?.let { "Battery ${Math.round(it)} °C" }
+        thermal(health).note ?: health.batteryTemp?.let { "电池 ${Math.round(it)} °C" }
 
     /** "82", the unit set beside it; "--" when unknown. */
     fun batteryValue(health: DeviceHealth): String = health.batteryLevel?.toString() ?: "--"
 
     fun powerText(health: DeviceHealth): String = when {
-        health.charging -> if ((health.batteryLevel ?: 0) >= 100) "Charged" else "Charging"
-        health.batteryLevel == null -> "Unknown"
-        health.powerSave -> "Battery Saver"
-        else -> "Not Charging"
+        health.charging -> if ((health.batteryLevel ?: 0) >= 100) "已充满" else "充电中"
+        health.batteryLevel == null -> "未知"
+        health.powerSave -> "省电模式"
+        else -> "未充电"
     }
 
     /** A phone running a model twenty times a second belongs on power. */
@@ -184,8 +184,8 @@ object DeviceText {
 
     fun memoryNote(health: DeviceHealth): String? = when {
         health.availableMemory <= 0 -> null
-        health.memoryTight -> "Low"
-        else -> "Free"
+        health.memoryTight -> "偏低"
+        else -> "充足"
     }
 
     fun memoryTone(health: DeviceHealth): Tone = if (health.memoryTight) Tone.Warning else Tone.Neutral
