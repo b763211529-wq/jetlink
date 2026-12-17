@@ -84,9 +84,9 @@ class ProcessorTest {
 
     @Test
     fun theProcessorRowSaysWhatRuns() {
-        assertEquals("Automatic (NPU)", Processor.Auto.summary("NPU(Tensor G5)", automatic = Processor.TensorNpu))
-        assertEquals("Automatic (NPU)", Processor.Auto.summary(null, automatic = Processor.TensorNpu))
-        assertEquals("Automatic (GPU)", Processor.Auto.summary(null, automatic = Processor.Gpu))
+        assertEquals("自动（NPU）", Processor.Auto.summary("NPU(Tensor G5)", automatic = Processor.TensorNpu))
+        assertEquals("自动（NPU）", Processor.Auto.summary(null, automatic = Processor.TensorNpu))
+        assertEquals("自动（GPU）", Processor.Auto.summary(null, automatic = Processor.Gpu))
         assertEquals("GPU", Processor.Gpu.summary(null, automatic = Processor.TensorNpu))
     }
 
@@ -94,7 +94,7 @@ class ProcessorTest {
     fun aTensorNpuThatTookNoModelSaysTheGpuRunsIt() {
         // what a Tensor phone off Google's EdgeTPU allowlist reports
         assertTrue(Processor.Auto.fellBack("GPU(fp16)", automatic = Processor.TensorNpu))
-        assertEquals("Automatic (GPU)", Processor.Auto.summary("GPU(fp16)", automatic = Processor.TensorNpu))
+        assertEquals("自动（GPU）", Processor.Auto.summary("GPU(fp16)", automatic = Processor.TensorNpu))
         assertEquals("NPU (GPU)", Processor.TensorNpu.summary("GPU(fp16)", automatic = Processor.TensorNpu))
         assertFalse(Processor.Auto.fellBack("NPU(Tensor G5)", automatic = Processor.TensorNpu))
         // only a Tensor NPU falls back; nothing loaded says nothing

@@ -45,9 +45,9 @@ class StatusStateTest {
         assertTrue(state.isServingFrames)
         assertEquals(StatusState.Hero.Budget(fixture.recent), state.hero)
         assertEquals(StatusState.Summary.Connected, state.summary)
-        assertEquals("Connected over USB 3 · BMRLNAP Model v4", state.subtitle)
-        assertEquals("11.6 ms headroom", state.accessoryDetail)
-        assertEquals("Connected", state.linkNote)
+        assertEquals("已通过 USB 3 连接 · BMRLNAP Model v4", state.subtitle)
+        assertEquals("11.6 ms 余量", state.accessoryDetail)
+        assertEquals("已连接", state.linkNote)
     }
 
     @Test
@@ -55,8 +55,8 @@ class StatusStateTest {
         val state = StatusState(RunState.Serving, fixture.copy(medium = Medium("usb2", "USB 2", slow = true)))
         assertEquals(StatusState.Summary.ConnectedSlow, state.summary)
         assertEquals(Tone.Warning, state.summary.tone)
-        assertEquals("Connected over USB 2", state.headline)
-        assertEquals("Slow, use USB 3", state.linkNote)
+        assertEquals("已通过 USB 2 连接", state.headline)
+        assertEquals("速度较慢，请使用 USB 3", state.linkNote)
     }
 
     @Test
@@ -64,13 +64,13 @@ class StatusStateTest {
         val waiting = fixture.copy(link = Link(state = "waiting"), medium = null, recent = null)
         val state = StatusState(RunState.Serving, waiting)
         assertEquals(StatusState.Hero.Waiting, state.hero)
-        assertEquals("Waiting for Comma · BMRLNAP Model v4", state.subtitle)
+        assertEquals("等待 comma 连接 · BMRLNAP Model v4", state.subtitle)
         assertEquals("BMRLNAP Model v4", state.accessoryDetail)
-        assertEquals("Waiting", state.linkNote)
-        assertEquals("Plug in the comma.", state.waitingDescription)
+        assertEquals("等待中", state.linkNote)
+        assertEquals("请连接 comma 设备。", state.waitingDescription)
         val plugged = state.copy(usb = UsbState.Attached)
-        assertEquals("Connecting", plugged.linkNote)
-        assertEquals("Connecting over USB.", plugged.waitingDescription)
+        assertEquals("连接中", plugged.linkNote)
+        assertEquals("正在通过 USB 连接。", plugged.waitingDescription)
     }
 
     @Test
@@ -85,7 +85,7 @@ class StatusStateTest {
     fun preparingAModel() {
         val state = StatusState(RunState.Serving, PreviewData.preparing)
         assertTrue(state.hero is StatusState.Hero.Progress)
-        assertEquals("Preparing Model · Cinque Terre Model V3", state.subtitle)
+        assertEquals("正在准备模型 · Cinque Terre Model V3", state.subtitle)
     }
 
     @Test
@@ -108,39 +108,39 @@ class StatusStateTest {
     fun failures() {
         val failed = StatusState(RunState.Failed("no libjetlink"), fixture)
         assertEquals(StatusState.Hero.Failed(model = false), failed.hero)
-        assertEquals("Stopped", failed.summary.title)
+        assertEquals("已停止", failed.summary.title)
         assertEquals(Tone.Bad, failed.summary.tone)
         val model = StatusState(RunState.Serving, fixture.copy(engine = Engine(state = "failed", sha256 = PreviewData.BIG_MODEL_SHA)))
         assertEquals(StatusState.Hero.Failed(model = true), model.hero)
-        assertEquals("Model Failed · BMRLNAP Model v4", model.subtitle)
+        assertEquals("模型加载失败 · BMRLNAP Model v4", model.subtitle)
     }
 
     @Test
     fun stoppedAndStarting() {
         assertEquals(StatusState.Hero.Stopped, StatusState(RunState.Stopped, fixture).hero)
-        assertEquals("Stopped · BMRLNAP Model v4", StatusState(RunState.Stopped, fixture).subtitle)
-        assertEquals("Starting", StatusState(RunState.Starting, Snapshot()).subtitle)
+        assertEquals("已停止 · BMRLNAP Model v4", StatusState(RunState.Stopped, fixture).subtitle)
+        assertEquals("启动中", StatusState(RunState.Starting, Snapshot()).subtitle)
     }
 
     @Test
     fun phoneTiles() {
         val health = DeviceHealth(thermal = "serious", batteryTemp = 41.6f, batteryLevel = 15, charging = false, availableMemory = 800_000_000)
-        assertEquals("Hot", DeviceText.thermal(health).title)
-        assertEquals("Throttling", DeviceText.temperatureNote(health))
-        assertEquals("Battery 34 °C", DeviceText.temperatureNote(DeviceHealth(batteryTemp = 34.2f)))
+        assertEquals("高温", DeviceText.thermal(health).title)
+        assertEquals("已降频", DeviceText.temperatureNote(health))
+        assertEquals("电池 34 °C", DeviceText.temperatureNote(DeviceHealth(batteryTemp = 34.2f)))
         assertEquals("15", DeviceText.batteryValue(health))
-        assertEquals("Not Charging", DeviceText.powerText(health))
+        assertEquals("未充电", DeviceText.powerText(health))
         assertEquals(Tone.Bad, DeviceText.batteryTone(health))
         assertEquals("0.8", DeviceText.memoryValue(health))
-        assertEquals("Low", DeviceText.memoryNote(health))
+        assertEquals("偏低", DeviceText.memoryNote(health))
         assertEquals(Tone.Warning, DeviceText.memoryTone(health))
         val plugged = DeviceHealth(batteryLevel = 100, charging = true, availableMemory = 2_400_000_000)
-        assertEquals("Charged", DeviceText.powerText(plugged))
+        assertEquals("已充满", DeviceText.powerText(plugged))
         assertEquals(Tone.Neutral, DeviceText.batteryTone(plugged))
-        assertEquals("Free", DeviceText.memoryNote(plugged))
+        assertEquals("充足", DeviceText.memoryNote(plugged))
         val unknown = DeviceHealth()
         assertEquals("--", DeviceText.batteryValue(unknown))
-        assertEquals("Unknown", DeviceText.powerText(unknown))
+        assertEquals("未知", DeviceText.powerText(unknown))
         assertEquals("--", DeviceText.memoryValue(unknown))
         assertNull(DeviceText.memoryNote(unknown))
     }

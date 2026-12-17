@@ -33,7 +33,7 @@ class FormatTest {
         assertEquals(Room.Tight, Room.forP99(40.1))
         assertEquals(Room.Tight, Room.forP99(50.0))
         assertEquals(Room.Over, Room.forP99(50.1))
-        assertEquals("Over Budget", Room.Over.title)
+        assertEquals("超出预算", Room.Over.title)
     }
 
     @Test
@@ -43,44 +43,44 @@ class FormatTest {
         assertEquals(Verdict.Tight, Verdict.of(35.1))
         assertEquals(Verdict.Tight, Verdict.of(50.0))
         assertEquals(Verdict.Slow, Verdict.of(50.1))
-        assertEquals("Fast Enough", Verdict.Good.title)
-        assertEquals("Too Slow", Verdict.Slow.title)
+        assertEquals("足够快", Verdict.Good.title)
+        assertEquals("太慢", Verdict.Slow.title)
     }
 
     @Test
     fun headroom() {
-        assertEquals("18.4 ms headroom", Format.headroomText(31.6))
-        assertEquals("0.0 ms headroom", Format.headroomText(50.0))
-        assertEquals("3.2 ms over", Format.headroomText(53.2))
+        assertEquals("18.4 ms 余量", Format.headroomText(31.6))
+        assertEquals("0.0 ms 余量", Format.headroomText(50.0))
+        assertEquals("3.2 ms 超出", Format.headroomText(53.2))
     }
 
     @Test
     fun thermalWords() {
-        assertEquals("Normal", Thermal.of("nominal").title)
-        assertEquals("Warm", Thermal.of("fair").title)
-        assertEquals("Hot", Thermal.of("serious").title)
-        assertEquals("Critical", Thermal.of("critical").title)
+        assertEquals("正常", Thermal.of("nominal").title)
+        assertEquals("微热", Thermal.of("fair").title)
+        assertEquals("高温", Thermal.of("serious").title)
+        assertEquals("严重", Thermal.of("critical").title)
         // an unknown or missing word reads as fair, as on the iPhone
         assertEquals(Thermal.Fair, Thermal.of(""))
         assertNull(Thermal.Fair.note)
-        assertEquals("Throttling", Thermal.Serious.note)
+        assertEquals("已降频", Thermal.Serious.note)
     }
 
     @Test
     fun stageNames() {
-        assertEquals("Compiling", Format.stageName("compile"))
-        assertEquals("Loading", Format.stageName("load"))
-        assertEquals("Working", Format.stageName(null))
-        assertEquals("Working", Format.stageName("something new"))
-        assertEquals("Warming Up", Format.stageName("warm"))
+        assertEquals("编译中", Format.stageName("compile"))
+        assertEquals("加载中", Format.stageName("load"))
+        assertEquals("处理中", Format.stageName(null))
+        assertEquals("处理中", Format.stageName("something new"))
+        assertEquals("预热中", Format.stageName("warm"))
     }
 
     @Test
     fun progressWithAndWithoutAnEstimate() {
-        assertEquals("Loading · 42%", Format.progressText("load", 0.42, "loading the model, 5 s of about 12 s"))
+        assertEquals("加载中 · 42%", Format.progressText("load", 0.42, "loading the model, 5 s of about 12 s"))
         // nothing to go by: the seconds so far, never a 0% that never moves
-        assertEquals("Loading · 12 s", Format.progressText("load", 0.0, "loading the model to check it runs, 12 s elapsed"))
-        assertEquals("Loading", Format.progressText("load", 0.0, "loading the model"))
+        assertEquals("加载中 · 12 s", Format.progressText("load", 0.0, "loading the model to check it runs, 12 s elapsed"))
+        assertEquals("加载中", Format.progressText("load", 0.0, "loading the model"))
         assertEquals(null, Format.progressAmount(0.0, null))
     }
 
