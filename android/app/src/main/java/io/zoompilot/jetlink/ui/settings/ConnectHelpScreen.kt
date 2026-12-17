@@ -32,24 +32,24 @@ import io.zoompilot.jetlink.ui.components.RowDivider
 private const val GUIDE = "https://github.com/zoompilot/jetlink/blob/main/docs/android-app.md#connect-the-comma"
 
 private val steps = listOf(
-    "On the comma, set Jetlink to USB, offroad.",
-    "Plug a USB 3 hub with power pass-through into the phone.",
-    "Connect the hub to the comma with a USB-A to USB-C cable.",
-    "Plug a charger into the hub.",
-    "When Android asks, tap OK and tick Always open.",
-    "Wait for Connected.",
+    "在 comma 上，将 Jetlink 设置为 USB、offroad 模式。",
+    "将支持供电直通的 USB 3 集线器插入手机。",
+    "用 USB-A 转 USB-C 数据线将集线器连接到 comma。",
+    "将充电器插入集线器。",
+    "当 Android 弹出提示时，点击“确定”并勾选“始终打开”。",
+    "等待显示“已连接”。",
 )
 
 private val notes = listOf(
-    "OnePlus, OPPO and realme: turn on OTG connection in Settings.",
-    "Jetlink keeps running with the screen off while its notification shows.",
+    "一加、OPPO 和 realme：在“设置”中开启 OTG 连接。",
+    "只要通知仍在显示，屏幕关闭后 Jetlink 也会继续运行。",
 )
 
 /** How the comma and the phone meet, in a few steps for a reader standing at the car. */
 @Composable
 fun ConnectHelpScreen(back: () -> Unit) {
     val uriHandler = LocalUriHandler.current
-    PushedScreen("Connecting the Comma", back) { padding ->
+    PushedScreen("连接 comma 设备", back) { padding ->
         Column(
             Modifier
                 .padding(padding)
@@ -63,7 +63,7 @@ fun ConnectHelpScreen(back: () -> Unit) {
         ) {
             FormSection(
                 null,
-                footer = { FormFooter("Or use a USB-C OTG adapter instead of the hub. The phone then does not charge.") },
+                footer = { FormFooter("也可以使用 USB-C OTG 转接器代替集线器，但这样手机不会充电。") },
             ) {
                 steps.forEachIndexed { index, step ->
                     if (index > 0) RowDivider()
@@ -71,8 +71,8 @@ fun ConnectHelpScreen(back: () -> Unit) {
                 }
             }
             FormSection(
-                "Good to Know",
-                footer = { FormFooter("Every hop must be USB 3: the phone, the hub and the cable. USB 2 leaves less time for each frame.") },
+                "使用提示",
+                footer = { FormFooter("每一段链路都必须是 USB 3：手机、集线器和线缆。USB 2 会让每帧的处理时间更少。") },
             ) {
                 notes.forEachIndexed { index, note ->
                     if (index > 0) RowDivider()
@@ -80,7 +80,7 @@ fun ConnectHelpScreen(back: () -> Unit) {
                 }
             }
             FormSection(null) {
-                ActionRow("Learn More", { runCatching { uriHandler.openUri(GUIDE) } }, color = MaterialTheme.colorScheme.primary, chevron = false)
+                ActionRow("了解更多", { runCatching { uriHandler.openUri(GUIDE) } }, color = MaterialTheme.colorScheme.primary, chevron = false)
             }
         }
     }

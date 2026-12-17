@@ -142,7 +142,7 @@ fun SettingsScreen(graph: AppGraph, openConnect: () -> Unit, openLogs: () -> Uni
         containerColor = JetlinkTheme.colors.grouped,
         topBar = {
             TopAppBar(
-                title = { Text("Settings", fontWeight = FontWeight.Bold) },
+                title = { Text("设置", fontWeight = FontWeight.Bold) },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = JetlinkTheme.colors.grouped,
                     scrolledContainerColor = JetlinkTheme.colors.grouped,
@@ -167,24 +167,24 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
     ) {
         Connection(info)
         Performance(values, info, actions)
-        FormSection("Display", footer = { FormFooter("Jetlink keeps serving with the screen off.") }) {
-            SwitchRow("Keep Screen On", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
+        FormSection("显示", footer = { FormFooter("屏幕关闭后 Jetlink 仍继续提供服务。") }) {
+            SwitchRow("保持屏幕常亮", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
         }
         info.snapshot.disk?.let { disk ->
-            FormSection("Storage") {
-                ValueRow("Downloaded", Format.bytes(disk.modelsBytes))
+            FormSection("存储") {
+                ValueRow("已下载", Format.bytes(disk.modelsBytes))
                 RowDivider()
-                ValueRow("Prepared", Format.bytes(disk.enginesBytes))
+                ValueRow("已准备", Format.bytes(disk.enginesBytes))
                 disk.freeBytes?.let {
                     RowDivider()
-                    ValueRow("Available", Format.bytes(it))
+                    ValueRow("可用", Format.bytes(it))
                 }
             }
         }
-        FormSection("Help") {
-            ActionRow("Connecting the Comma", actions.openConnect)
+        FormSection("帮助") {
+            ActionRow("连接 Comma 设备", actions.openConnect)
             RowDivider()
-            ActionRow("Logs", actions.openLogs)
+            ActionRow("日志", actions.openLogs)
         }
         if (values.developer) {
             Developer(values, info, actions)
@@ -196,9 +196,9 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
 @Composable
 private fun Connection(info: SettingsInfo) {
     val link = info.snapshot.medium?.title
-        ?: if (info.usb is UsbState.Attached) "Connecting" else "Not Connected"
-    FormSection("Connection") {
-        ValueRow("Link", link)
+        ?: if (info.usb is UsbState.Attached) "连接中" else "未连接"
+    FormSection("连接") {
+        ValueRow("链路", link)
     }
 }
 
@@ -220,13 +220,13 @@ private fun Developer(values: SettingsValues, info: SettingsInfo, actions: Setti
         }
         focus.clearFocus()
     }
-    val footer = "For bench tools on a Mac over Wi-Fi or adb. The comma does not use this port. Tap Version 7 times to hide this."
-    FormSection("Developer", footer = { FormFooter(footer) }) {
+    val footer = "供 Mac 上的基准测试工具通过 Wi-Fi 或 adb 使用。comma 不使用此端口。连续点击版本号 7 次可隐藏此项。"
+    FormSection("开发者", footer = { FormFooter(footer) }) {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Port", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text("端口", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             BasicTextField(
                 value = portText,
                 onValueChange = { text -> portText = text.filter(Char::isDigit).take(5) },
@@ -240,7 +240,7 @@ private fun Developer(values: SettingsValues, info: SettingsInfo, actions: Setti
         }
         if (typed != null && typed != values.port) {
             RowDivider()
-            ActionRow("Use Port $typed", { apply() }, color = MaterialTheme.colorScheme.primary, chevron = false)
+            ActionRow("使用端口 $typed", { apply() }, color = MaterialTheme.colorScheme.primary, chevron = false)
         }
         info.wifi?.let { address ->
             RowDivider()
@@ -264,15 +264,15 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
     val choices = info.processors
     val footer = when {
         values.processor.fellBack(info.accelerator, info.automatic) ->
-            "The NPU did not take this model, so it runs on the GPU. Logs (in Help) say why. " +
-                "Changing the processor prepares models again."
+            "NPU 未接管该模型，因此它运行在 GPU 上。日志（在“帮助”中）说明了原因。" +
+                "更改处理器会重新准备模型。"
         info.automatic == Processor.TensorNpu ->
-            "Automatic runs the model on the Tensor NPU, which prepares it the first time. " +
-                "A model the NPU cannot take runs on the GPU. Changing the processor prepares models again."
-        info.snapdragon -> "Automatic runs the model on the GPU for now. Changing the processor prepares models again."
-        else -> "This phone has no NPU Jetlink can use, so the model runs on its GPU. Run Benchmark to see whether it keeps up."
+            "自动模式会在 Tensor NPU 上运行模型，首次使用时需要进行准备。" +
+                "NPU 无法接管的模型会运行在 GPU 上。更改处理器会重新准备模型。"
+        info.snapdragon -> "自动模式当前会在 GPU 上运行模型。更改处理器会重新准备模型。"
+        else -> "此手机没有 Jetlink 可用的 NPU，因此模型会运行在 GPU 上。请运行基准测试查看是否能够跟上。"
     }
-    FormSection("Performance", footer = { FormFooter(footer) }) {
+    FormSection("性能", footer = { FormFooter(footer) }) {
         Box {
             Row(
                 Modifier
@@ -282,7 +282,7 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Processor", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                Text("处理器", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(12.dp))
                 Text(
                     values.processor.summary(info.accelerator, info.automatic),
@@ -305,14 +305,14 @@ private fun Performance(values: SettingsValues, info: SettingsInfo, actions: Set
         if (values.processor.usesQnn) {
             RowDivider()
             SwitchRow(
-                "Keep NPU Awake", values.keepNpuAwake, { on -> actions.update { it.copy(keepNpuAwake = on) } },
-                supporting = "Holds the NPU at full speed between frames.",
+                "保持 NPU 唤醒", values.keepNpuAwake, { on -> actions.update { it.copy(keepNpuAwake = on) } },
+                supporting = "在帧之间让 NPU 保持全速运行。",
             )
         }
         RowDivider()
         SwitchRow(
-            "Keep CPU Awake", values.keepCpuAwake, { on -> actions.update { it.copy(keepCpuAwake = on) } },
-            supporting = "Holds the CPU's clocks up between frames.",
+            "保持 CPU 唤醒", values.keepCpuAwake, { on -> actions.update { it.copy(keepCpuAwake = on) } },
+            supporting = "在帧之间保持 CPU 高频运行。",
         )
     }
 }
@@ -329,31 +329,31 @@ private fun About(values: SettingsValues, info: SettingsInfo, actions: SettingsA
             taps = 0
             val on = !values.developer
             actions.update { it.copy(developer = on) }
-            Toast.makeText(context, if (on) "Developer settings on" else "Developer settings off", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, if (on) "开发者设置已开启" else "开发者设置已关闭", Toast.LENGTH_SHORT).show()
         }
     }
     val server = when (info.runState) {
-        RunState.Stopped -> "Stopped"
-        RunState.Starting -> "Starting"
-        RunState.Serving -> "Running"
-        is RunState.Failed -> "Failed"
+        RunState.Stopped -> "已停止"
+        RunState.Starting -> "启动中"
+        RunState.Serving -> "运行中"
+        is RunState.Failed -> "失败"
     }
-    FormSection("About") {
-        ValueRow("Version", info.version, Modifier.clickable(onClick = tapVersion))
+    FormSection("关于") {
+        ValueRow("版本", info.version, Modifier.clickable(onClick = tapVersion))
         RowDivider()
-        ValueRow("Runtime", info.runtime?.let { "onnxruntime $it" } ?: "onnxruntime")
+        ValueRow("运行时", info.runtime?.let { "onnxruntime $it" } ?: "onnxruntime")
         RowDivider()
-        ValueRow("Chip", info.chip)
+        ValueRow("芯片", info.chip)
         RowDivider()
-        ValueRow("Server", server, valueColor = if (info.runState is RunState.Failed) colors.bad else null)
+        ValueRow("服务", server, valueColor = if (info.runState is RunState.Failed) colors.bad else null)
         RowDivider()
         if (info.runState == RunState.Stopped) {
-            ActionRow("Start Server", actions.startServer, color = MaterialTheme.colorScheme.primary, chevron = false)
+            ActionRow("启动服务", actions.startServer, color = MaterialTheme.colorScheme.primary, chevron = false)
         } else {
             // a failed server's service still runs: it starts again, it is not started
-            ActionRow("Restart Server", actions.restartServer, color = MaterialTheme.colorScheme.primary, chevron = false)
+            ActionRow("重启服务", actions.restartServer, color = MaterialTheme.colorScheme.primary, chevron = false)
             RowDivider()
-            ActionRow("Stop Server", actions.stopServer, color = colors.bad, chevron = false)
+            ActionRow("停止服务", actions.stopServer, color = colors.bad, chevron = false)
         }
     }
 }

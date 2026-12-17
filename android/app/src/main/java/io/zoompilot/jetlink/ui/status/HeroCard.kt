@@ -77,8 +77,8 @@ fun HeroCard(state: StatusState, modifier: Modifier = Modifier, compact: Boolean
         StatusState.Hero.NoModel -> NoModel(state, modifier, compact, actions)
         is StatusState.Hero.Failed -> Failed(hero.model, modifier, compact, actions.retry)
         StatusState.Hero.Stopped ->
-            EmptyState(Icons.Filled.StopCircle, "Jetlink Stopped", modifier, compact = compact) {
-                Button(onClick = actions.start) { Text("Start") }
+            EmptyState(Icons.Filled.StopCircle, "Jetlink 已停止", modifier, compact = compact) {
+                Button(onClick = actions.start) { Text("开始") }
             }
     }
 }
@@ -88,7 +88,7 @@ private fun Headroom(stats: Stats?, modifier: Modifier, compact: Boolean) {
     val colors = JetlinkTheme.colors
     val p99 = stats?.servedMs?.p99
     val tint = p99?.let { colors.tone(Room.forP99(it).tone) } ?: colors.secondaryText
-    SummaryCard("Headroom", Icons.Filled.Speed, tint, modifier, trailing = "Last 10 s") {
+    SummaryCard("性能余量", Icons.Filled.Speed, tint, modifier, trailing = "最近 10 秒") {
         Column(
             Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -103,7 +103,7 @@ private fun Headroom(stats: Stats?, modifier: Modifier, compact: Boolean) {
             FigureRow(
                 listOf(
                     Triple("P99", p99, Color.Unspecified),
-                    Triple("Max", stats?.servedMs?.max, Color.Unspecified),
+                    Triple("最大值", stats?.servedMs?.max, Color.Unspecified),
                 ),
             )
         }
@@ -113,9 +113,9 @@ private fun Headroom(stats: Stats?, modifier: Modifier, compact: Boolean) {
 @Composable
 private fun Progress(engine: Engine, modelName: String?, modifier: Modifier) {
     val colors = JetlinkTheme.colors
-    val title = if (engine.state == "loading") "Loading" else "Preparing"
+    val title = if (engine.state == "loading") "加载中" else "准备中"
     SummaryCard(title, Icons.Filled.Build, colors.info, modifier, trailing = Format.progressAmount(engine.frac, engine.msg)) {
-        Text(modelName ?: "Model", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(modelName ?: "模型", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         // a step with no estimate moves rather than sit at 0%
         if (engine.frac > 0) {
             LinearProgressIndicator(
@@ -141,7 +141,7 @@ private fun Waiting(description: String, modifier: Modifier, compact: Boolean) {
     )
     EmptyState(
         Icons.Filled.Cable,
-        "Waiting for Comma",
+        "等待 comma 连接",
         modifier,
         description = description,
         compact = compact,
@@ -154,12 +154,12 @@ private fun Waiting(description: String, modifier: Modifier, compact: Boolean) {
 fun AllowUsb(modifier: Modifier = Modifier, compact: Boolean = false, askAgain: () -> Unit) {
     EmptyState(
         Icons.Filled.Usb,
-        "Allow USB",
+        "允许 USB 访问",
         modifier,
-        description = "Tap OK when Android asks, and tick Always open.",
+        description = "当 Android 询问时点按“确定”，并勾选“始终允许”。",
         compact = compact,
     ) {
-        Button(onClick = askAgain) { Text("Ask Again") }
+        Button(onClick = askAgain) { Text("再次请求") }
     }
 }
 
@@ -168,19 +168,19 @@ private fun NoModel(state: StatusState, modifier: Modifier, compact: Boolean, ac
     val unavailable = state.catalogUnavailable
     EmptyState(
         Icons.Outlined.Inventory2,
-        "No Model",
+        "无模型",
         modifier,
-        description = if (unavailable) "Couldn't load models. Check your connection." else "Get a model before you drive.",
+        description = if (unavailable) "无法加载模型，请检查网络连接。" else "使用前请先获取模型。",
         compact = compact,
     ) {
         if (unavailable) {
-            OutlinedButton(onClick = actions.refreshCatalog) { Text("Try Again") }
+            OutlinedButton(onClick = actions.refreshCatalog) { Text("重试") }
         } else {
             val row = state.defaultModel
             if (row != null && row.canUse) {
-                Button(onClick = actions.useDefault) { Text("Get ${row.displayName}") }
+                Button(onClick = actions.useDefault) { Text("获取 ${row.displayName}") }
             }
-            TextButton(onClick = actions.openModels) { Text("Browse Models") }
+            TextButton(onClick = actions.openModels) { Text("浏览模型") }
         }
     }
 }
@@ -190,12 +190,12 @@ private fun NoModel(state: StatusState, modifier: Modifier, compact: Boolean, ac
 private fun Failed(model: Boolean, modifier: Modifier, compact: Boolean, retry: () -> Unit) {
     EmptyState(
         Icons.Outlined.ReportProblem,
-        if (model) "Model Failed" else "Jetlink Stopped",
+        if (model) "模型加载失败" else "Jetlink 已停止",
         modifier,
-        description = if (model) "Couldn't prepare this model. See Logs for details." else "See Logs for details.",
+        description = if (model) "无法准备该模型，详情请查看日志。" else "详情请查看日志。",
         compact = compact,
     ) {
-        OutlinedButton(onClick = retry) { Text("Try Again") }
+        OutlinedButton(onClick = retry) { Text("重试") }
     }
 }
 

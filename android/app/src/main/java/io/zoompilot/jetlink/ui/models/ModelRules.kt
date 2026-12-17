@@ -32,17 +32,17 @@ object ModelRules {
         return when (status.kind) {
             "downloading" -> {
                 val percent = Format.percent(status.frac)
-                if (status.rateBps > 0) "Downloading · $percent · ${Format.rate(status.rateBps)}" else "Downloading · $percent"
+                if (status.rateBps > 0) "下载中 · $percent · ${Format.rate(status.rateBps)}" else "下载中 · $percent"
             }
             "preparing" -> Format.progressText(status.stage, status.frac, status.msg)
-            "loaded" -> if (row.isOrphan) "In Use · ${row.sha256.orEmpty().take(12)}" else "In Use"
-            "failed" -> "Failed"
-            "unresolved" -> "Checking…"
+            "loaded" -> if (row.isOrphan) "使用中 · ${row.sha256.orEmpty().take(12)}" else "使用中"
+            "failed" -> "失败"
+            "unresolved" -> "校验中…"
             else -> buildList {
                 if (row.isOrphan) row.sha256?.let { add(it.take(12)) }
                 row.bytes?.let { add(Format.bytes(it)) }
                 Format.buildDate(row.buildTime).takeIf { it.isNotEmpty() }?.let(::add)
-                if (status.kind == "prepared" || row.isPrepared) add("Ready")
+                if (status.kind == "prepared" || row.isPrepared) add("就绪")
             }.joinToString(" · ")
         }
     }
@@ -91,9 +91,9 @@ object ModelRules {
     fun diskLine(snapshot: Snapshot): String? {
         val disk = snapshot.disk ?: return null
         return listOfNotNull(
-            "${Format.bytes(disk.modelsBytes)} Downloaded",
-            "${Format.bytes(disk.enginesBytes)} Prepared",
-            disk.freeBytes?.let { "${Format.bytes(it)} Free" },
+            "${Format.bytes(disk.modelsBytes)} 已下载",
+            "${Format.bytes(disk.enginesBytes)} 已准备",
+            disk.freeBytes?.let { "${Format.bytes(it)} 可用" },
         ).joinToString(" · ")
     }
 
@@ -102,9 +102,9 @@ object ModelRules {
 
     /** "Checking · 42%" while hashing, "Copying · 42%" while copying. */
     fun importLine(import: ImportState): String = when (import.state) {
-        "hashing" -> "Checking · ${Format.percent(import.frac)}"
-        "copying" -> "Copying · ${Format.percent(import.frac)}"
-        "failed" -> "Failed"
-        else -> "Adding"
+        "hashing" -> "校验中 · ${Format.percent(import.frac)}"
+        "copying" -> "复制中 · ${Format.percent(import.frac)}"
+        "failed" -> "失败"
+        else -> "添加中"
     }
 }

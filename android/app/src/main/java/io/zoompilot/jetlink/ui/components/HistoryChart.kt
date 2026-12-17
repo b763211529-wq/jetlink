@@ -44,7 +44,7 @@ fun HistoryChart(history: List<HistorySample>, modifier: Modifier = Modifier) {
     val worst = buckets.maxOfOrNull { it.p99 } ?: 0.0
     val top = maxOf(BUDGET_MS * 1.2, worst * 1.1)
     val over = buckets.count { it.p99 > BUDGET_MS }
-    val description = "Last two minutes: worst P99 ${Format.ms(worst)}, $over of ${buckets.size} five-second spans over budget."
+    val description = "最近两分钟：最差 P99 ${Format.ms(worst)}，${buckets.size} 个五秒区间中有 $over 个超出预算。"
     Canvas(modifier.fillMaxWidth().height(150.dp).semantics { contentDescription = description }) {
         val axisBand = 40.dp.toPx()
         val labelBand = 18.dp.toPx()
@@ -91,11 +91,11 @@ fun HistoryChart(history: List<HistorySample>, modifier: Modifier = Modifier) {
         }
 
         val labelTop = plotHeight + 4.dp.toPx()
-        val oldest = measurer.measure("2 min", labelStyle)
+        val oldest = measurer.measure("2 分钟", labelStyle)
         drawText(oldest, topLeft = Offset(0f, labelTop))
-        val middle = measurer.measure("1 min", labelStyle)
+        val middle = measurer.measure("1 分钟", labelStyle)
         drawText(middle, topLeft = Offset(x(-60.0) - middle.size.width / 2f, labelTop))
-        val now = measurer.measure("Now", labelStyle)
+        val now = measurer.measure("现在", labelStyle)
         drawText(now, topLeft = Offset(plotWidth - now.size.width, labelTop))
     }
 }

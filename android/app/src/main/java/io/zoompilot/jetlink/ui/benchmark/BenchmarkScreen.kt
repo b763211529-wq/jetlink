@@ -123,7 +123,7 @@ fun BenchmarkScreen(graph: AppGraph) {
             graph.scope.launch {
                 val reply = graph.server.benchmark(seconds)
                 if (!reply.ok) {
-                    refusal = listOfNotNull("Couldn't start the benchmark.", reply.error?.let(Format::sentence)).joinToString(" ")
+                    refusal = listOfNotNull("无法启动基准测试。", reply.error?.let(Format::sentence)).joinToString(" ")
                 }
                 starting = false
             }
@@ -136,11 +136,11 @@ fun BenchmarkScreen(graph: AppGraph) {
         containerColor = JetlinkTheme.colors.grouped,
         topBar = {
             TopAppBar(
-                title = { Text("Benchmark", fontWeight = FontWeight.Bold) },
+                title = { Text("基准测试", fontWeight = FontWeight.Bold) },
                 actions = {
                     if (report != null && reportText != null) {
-                        IconButton(onClick = { share(context, reportText, "Jetlink Benchmark") }) {
-                            Icon(Icons.Filled.Share, contentDescription = "Share")
+                        IconButton(onClick = { share(context, reportText, "Jetlink 基准测试") }) {
+                            Icon(Icons.Filled.Share, contentDescription = "分享")
                         }
                     }
                 },
@@ -229,10 +229,10 @@ private fun RunCard(
     val event = snapshot.benchmark
     val running = BenchmarkText.running(snapshot)
     val blocker = BenchmarkText.blocker(runState, snapshot)
-    SummaryCard("Benchmark", Icons.Filled.Timer, colors.info, trailing = processor) {
+    SummaryCard("基准测试", Icons.Filled.Timer, colors.info, trailing = processor) {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
-                sha?.let { snapshot.modelName(it) ?: "Model" } ?: "No Model",
+                sha?.let { snapshot.modelName(it) ?: "模型" } ?: "无模型",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
             )
@@ -252,22 +252,22 @@ private fun RunCard(
                 Button(onClick = { actions.start(60) }, enabled = enabled, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("1 Minute")
+                    Text("1 分钟")
                 }
                 FilledTonalButton(onClick = { actions.start(600) }, enabled = enabled, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Filled.LocalFireDepartment, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("10 Minutes")
+                    Text("10 分钟")
                 }
             }
         }
-        val failure = refusal ?: if (event?.state == "failed") "The benchmark failed. See Logs for details." else null
+        val failure = refusal ?: if (event?.state == "failed") "基准测试失败，详情请查看日志。" else null
         if (failure != null) {
             Text(failure, style = MaterialTheme.typography.bodySmall, color = colors.bad)
         } else if (!running && blocker != null) {
             Text(blocker, style = MaterialTheme.typography.bodySmall, color = colors.warning)
         }
-        Text("Run it with the phone charging and in its mount.", style = MaterialTheme.typography.bodySmall, color = colors.secondaryText)
+        Text("请在手机充电并固定在支架上时运行。", style = MaterialTheme.typography.bodySmall, color = colors.secondaryText)
     }
 }
 
@@ -283,12 +283,12 @@ private fun Progress(event: Benchmark, cancel: () -> Unit) {
         )
         Row {
             Text(
-                "${Format.clock(event.elapsed)} of ${Format.clock(event.total)}",
+                "${Format.clock(event.elapsed)} / ${Format.clock(event.total)}",
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.secondaryText,
                 modifier = Modifier.weight(1f),
             )
-            Text("${Format.integer(event.frames)} frames", style = MaterialTheme.typography.bodyMedium, color = colors.secondaryText)
+            Text("${Format.integer(event.frames)} 帧", style = MaterialTheme.typography.bodyMedium, color = colors.secondaryText)
         }
         FigureRow(listOf(Triple("P50", event.frame?.p50, Color.Unspecified), Triple("P99", event.frame?.p99, Color.Unspecified)))
         OutlinedButton(
@@ -298,7 +298,7 @@ private fun Progress(event: Benchmark, cancel: () -> Unit) {
         ) {
             Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Cancel")
+            Text("取消")
         }
     }
 }
@@ -316,7 +316,7 @@ private fun VerdictCard(report: BenchReport) {
     val colors = JetlinkTheme.colors
     val verdict = Verdict.of(report)
     val tone = colors.tone(verdict.tone)
-    SummaryCard("Verdict", verdictIcon(verdict), tone, trailing = if (report.cancelled) "Stopped Early" else null) {
+    SummaryCard("结论", verdictIcon(verdict), tone, trailing = if (report.cancelled) "提前停止" else null) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(verdict.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, color = tone)
             Text(BenchmarkText.verdictDetail(report, verdict), style = MaterialTheme.typography.bodyMedium, color = colors.secondaryText)
@@ -326,8 +326,8 @@ private fun VerdictCard(report: BenchReport) {
             FigureRow(
                 listOf(
                     Triple("P99", report.frame.p99, tone),
-                    Triple("Max", report.frame.max, Color.Unspecified),
-                    Triple("Mean", report.frame.mean, Color.Unspecified),
+                    Triple("最大值", report.frame.max, Color.Unspecified),
+                    Triple("均值", report.frame.mean, Color.Unspecified),
                 ),
             )
         }
@@ -341,25 +341,25 @@ private fun Totals(report: BenchReport) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MetricRow {
             MetricTile(
-                "Frames", Icons.Filled.Movie, colors.teal, Format.integer(report.frames), tile(),
+                "帧数", Icons.Filled.Movie, colors.teal, Format.integer(report.frames), tile(),
                 note = BenchmarkText.framesNote(report),
             )
             MetricTile(
-                "Over Budget", Icons.Filled.SlowMotionVideo, colors.pink, Format.integer(report.over50), tile(),
+                "超出预算", Icons.Filled.SlowMotionVideo, colors.pink, Format.integer(report.over50), tile(),
                 note = BenchmarkText.overNote(report),
                 noteColor = if (report.over50 > 0) colors.bad else null,
             )
         }
         MetricRow {
             MetricTile(
-                "Temperature", thermal.icon, colors.orange, thermal.title, tile(),
+                "温度", thermal.icon, colors.orange, thermal.title, tile(),
                 note = BenchmarkText.thermalNote(report),
                 noteColor = colors.tone(thermal.tone),
             )
             MetricTile(
-                "Model", Icons.Filled.Memory, colors.purple, Format.decimal(report.accelerator.mean), tile(),
+                "模型", Icons.Filled.Memory, colors.purple, Format.decimal(report.accelerator.mean), tile(),
                 unit = "ms",
-                note = "Mean, model alone",
+                note = "均值，仅模型",
             )
         }
     }
@@ -369,7 +369,7 @@ private fun Totals(report: BenchReport) {
 @Composable
 private fun WindowsCard(windows: List<BenchWindow>) {
     val colors = JetlinkTheme.colors
-    SummaryCard("Over Time", Icons.Filled.BarChart, colors.indigo, trailing = "10 s each") {
+    SummaryCard("随时间变化", Icons.Filled.BarChart, colors.indigo, trailing = "每段 10 秒") {
         Column {
             windows.forEachIndexed { index, window ->
                 if (index > 0) HorizontalDivider()

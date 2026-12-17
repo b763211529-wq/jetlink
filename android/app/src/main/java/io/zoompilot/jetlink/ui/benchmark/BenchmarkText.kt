@@ -13,9 +13,9 @@ import io.zoompilot.jetlink.ui.Verdict
 object BenchmarkText {
     /** Why a run cannot start now, in a sentence; null when it can. The server refuses the same things. */
     fun blocker(serving: Boolean, modelLoaded: Boolean, commaConnected: Boolean): String? = when {
-        !serving -> "The server is not running."
-        !modelLoaded -> "Load a model first."
-        commaConnected -> "Disconnect the comma first."
+        !serving -> "服务未运行。"
+        !modelLoaded -> "请先加载模型。"
+        commaConnected -> "请先断开 comma 设备。"
         else -> null
     }
 
@@ -30,26 +30,26 @@ object BenchmarkText {
 
     /** The line under the verdict: what it means, or that no frame finished. */
     fun verdictDetail(report: BenchReport, verdict: Verdict): String =
-        if (report.frames == 0 && verdict == Verdict.Slow) "Not one frame finished in ${Format.clock(report.seconds)}." else verdict.detail
+        if (report.frames == 0 && verdict == Verdict.Slow) "${Format.clock(report.seconds)} 内未完成任何一帧。" else verdict.detail
 
     /** "1:00 at 20 Hz", under the frame count. */
-    fun framesNote(report: BenchReport): String = "${Format.clock(report.seconds)} at 20 Hz"
+    fun framesNote(report: BenchReport): String = "${Format.clock(report.seconds)}，20 Hz"
 
     fun overNote(report: BenchReport): String =
-        if (report.over35 > 0) "${Format.integer(report.over35)} over 35 ms" else "None over 35 ms"
+        if (report.over35 > 0) "${Format.integer(report.over35)} 帧超过 35 ms" else "无超过 35 ms"
 
     /** "Throughout", or where the temperature started: "From normal". */
     fun thermalNote(report: BenchReport): String =
-        if (report.thermalAtStart == report.thermalAtEnd) "Throughout" else "From ${Thermal.of(report.thermalAtStart).title.lowercase()}"
+        if (report.thermalAtStart == report.thermalAtEnd) "全程" else "起始为 ${Thermal.of(report.thermalAtStart).title.lowercase()}"
 
     /** "Snapdragon 8 Gen 3 · NPU v75". */
     fun chipLine(name: String, hexagon: Int?): String = listOfNotNull(name, hexagon?.let { "NPU v$it" }).joinToString(" · ")
 
     /** How well this phone should do, before a benchmark says for sure. */
     fun expectation(expectation: Chip.Expectation): Pair<String, Tone> = when (expectation) {
-        Chip.Expectation.Recommended -> "Should keep up" to Tone.Good
-        Chip.Expectation.Possible -> "Might keep up" to Tone.Warning
-        Chip.Expectation.TooOld -> "NPU too old" to Tone.Bad
-        Chip.Expectation.Unmeasured -> "Not measured yet" to Tone.Warning
+        Chip.Expectation.Recommended -> "应该跟得上" to Tone.Good
+        Chip.Expectation.Possible -> "可能跟得上" to Tone.Warning
+        Chip.Expectation.TooOld -> "NPU 过旧" to Tone.Bad
+        Chip.Expectation.Unmeasured -> "尚未测量" to Tone.Warning
     }
 }
