@@ -92,8 +92,8 @@ class SnapshotTest {
 
     @Test
     fun theNotificationLine() {
-        assertEquals("Connected over USB 3 · BMRLNAP Model v4", StatusState(RunState.Serving, snapshot).subtitle)
-        assertEquals("Stopped", StatusState(RunState.Stopped, Snapshot()).subtitle)
+        assertEquals("已通过 USB 3 连接 · BMRLNAP Model v4", StatusState(RunState.Serving, snapshot).subtitle)
+        assertEquals("已停止", StatusState(RunState.Stopped, Snapshot()).subtitle)
     }
 
     companion object {

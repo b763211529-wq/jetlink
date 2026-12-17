@@ -38,14 +38,14 @@ class ModelRulesTest {
 
     @Test
     fun subtitles() {
-        assertEquals("Downloading · 42% · 41 MB/s", ModelRules.subtitle(PreviewData.downloading))
-        assertEquals("Downloading · 42%", ModelRules.subtitle(PreviewData.downloading.copy(status = RowStatus("downloading", frac = 0.42))))
-        assertEquals("Compiling · 27%", ModelRules.subtitle(PreviewData.downloading.copy(status = RowStatus("preparing", frac = 0.27, stage = "compile"))))
-        assertEquals("In Use", ModelRules.subtitle(PreviewData.loaded))
+        assertEquals("下载中 · 42% · 41 MB/s", ModelRules.subtitle(PreviewData.downloading))
+        assertEquals("下载中 · 42%", ModelRules.subtitle(PreviewData.downloading.copy(status = RowStatus("downloading", frac = 0.42))))
+        assertEquals("编译中 · 27%", ModelRules.subtitle(PreviewData.downloading.copy(status = RowStatus("preparing", frac = 0.27, stage = "compile"))))
+        assertEquals("使用中", ModelRules.subtitle(PreviewData.loaded))
         assertEquals("612 MB · Jul 2, 2026", ModelRules.subtitle(PreviewData.available))
-        assertEquals("e0e1e2e3e4e5 · 700 MB · Ready", ModelRules.subtitle(PreviewData.orphan))
-        assertEquals("Failed", ModelRules.subtitle(PreviewData.available.copy(status = RowStatus("failed", detail = "the model could not be parsed"))))
-        assertEquals("Checking…", ModelRules.subtitle(PreviewData.available.copy(status = RowStatus("unresolved"))))
+        assertEquals("e0e1e2e3e4e5 · 700 MB · 就绪", ModelRules.subtitle(PreviewData.orphan))
+        assertEquals("失败", ModelRules.subtitle(PreviewData.available.copy(status = RowStatus("failed", detail = "the model could not be parsed"))))
+        assertEquals("校验中…", ModelRules.subtitle(PreviewData.available.copy(status = RowStatus("unresolved"))))
     }
 
     @Test
@@ -89,8 +89,8 @@ class ModelRulesTest {
         assertEquals(3, sections.available.size)
         assertEquals(0, sections.added.size)
         assertEquals(listOf(PreviewData.orphan), sections.uploaded)
-        assertEquals("766 MB Downloaded · 800 MB Prepared · 40 GB Free", ModelRules.diskLine(PreviewData.serving))
-        assertEquals("1 GB Downloaded · 0 bytes Prepared", ModelRules.diskLine(PreviewData.serving.copy(disk = Disk(1_000_000_000, 0, null))))
+        assertEquals("766 MB 已下载 · 800 MB 已准备 · 40 GB 可用", ModelRules.diskLine(PreviewData.serving))
+        assertEquals("1 GB 已下载 · 0 bytes 已准备", ModelRules.diskLine(PreviewData.serving.copy(disk = Disk(1_000_000_000, 0, null))))
     }
 
     @Test
@@ -98,7 +98,7 @@ class ModelRulesTest {
         val hashing = ImportState(path = "/cache/import/model.onnx", state = "hashing", frac = 0.5)
         val done = hashing.copy(state = "done")
         assertEquals(listOf(hashing), ModelRules.activeImports(listOf(hashing, done)))
-        assertEquals("Checking · 50%", ModelRules.importLine(hashing))
-        assertEquals("Copying · 50%", ModelRules.importLine(hashing.copy(state = "copying")))
+        assertEquals("校验中 · 50%", ModelRules.importLine(hashing))
+        assertEquals("复制中 · 50%", ModelRules.importLine(hashing.copy(state = "copying")))
     }
 }
