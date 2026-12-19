@@ -241,8 +241,7 @@ public final class OrtBackend: EngineBackend {
 
   /// QNN's options for a unit, as onnxruntime 1.29 names them.
   func providerOptions(_ unit: OrtUnit) -> [String: String] {
-    switch unit {
-    case .htp:
+    if case .htp = unit {
       // Gen 6 (Hexagon v85) first: the QNN 2.53 runtime refuses the tuned
       // session on this phone's HTP as INVALID_CONFIG. Use the stock HTP
       // backend with no extra options until a build on the phone says which
@@ -263,9 +262,9 @@ public final class OrtBackend: EngineBackend {
         "rpc_control_latency": "10",
         "qnn_context_priority": "high",
       ]
-    case .qnnGPU: ["backend_type": "gpu", "qnn_context_priority": "high"]
-    case .coreML, .cpu: [:]
     }
+    if case .qnnGPU = unit { return ["backend_type": "gpu", "qnn_context_priority": "high"] }
+    return [:]
   }
 
   /// A session of `unit` on `model`, with today's options: the performance
