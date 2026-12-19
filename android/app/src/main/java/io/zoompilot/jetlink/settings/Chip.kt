@@ -53,11 +53,14 @@ object Chip {
         "SM8975" to ("Snapdragon 8 Elite Extreme Gen 6" to 85),
     )
 
+    /** Market name and Hexagon generation for a known Snapdragon SoC model. */
+    fun knownSnapdragon(socModel: String): Pair<String, Int>? = known[socModel]
+
     /** "Snapdragon 8 Gen 3", or the SoC model when this list does not know it. */
-    val name: String get() = known[model]?.first ?: model
+    val name: String get() = knownSnapdragon(model)?.first ?: model
 
     /** The Hexagon NPU's generation, when known. */
-    val hexagon: Int? get() = known[model]?.second
+    val hexagon: Int? get() = knownSnapdragon(model)?.second
 
     /** How well this phone should do, before a benchmark says for sure. */
     enum class Expectation { Recommended, Possible, TooOld, Unmeasured }
