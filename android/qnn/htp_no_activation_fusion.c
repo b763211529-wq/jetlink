@@ -134,6 +134,8 @@ static Qnn_ErrorHandle_t graph_create(
   for (size_t i = 0; i < count; ++i) storage->all[i] = original[i];
   storage->all[count] = &storage->config;
 
+  __android_log_print(ANDROID_LOG_INFO, "jetlink", "QNN graphCreate %s: advanced activation fusion OFF applied",
+                      name != NULL ? name : "?");
   Qnn_ErrorHandle_t status = real_create(context, name, storage->all, graph);
   if (status != QNN_SUCCESS) {
     free(storage);

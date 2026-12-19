@@ -125,10 +125,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 11: the tuned HTP options (fp16, burst, finalization mode 3) are
-    // part of what the compiled context was built with; an artifact from
-    // the earlier minimal-option build must be rebuilt.
-    if usesHTP { return 11 }
+    // 12: the tuned HTP options are part of what the compiled context was
+    // built with; 12 is finalization mode 0 (was 3) for the Gen 6 parity check.
+    if usesHTP { return 12 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -257,8 +256,8 @@ public final class OrtBackend: EngineBackend {
         // burst holds the clocks up between frames, the counterpart of the
         // Mac's GPU keep-alive; sustained trades speed for less heat.
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
-        // the slowest finalization and the fastest graph: it runs once, at build
-        "htp_graph_finalization_optimization_mode": "3",
+        // 0: default finalization (3 was too aggressive for Gen 6 parity)
+        "htp_graph_finalization_optimization_mode": "0",
         "enable_htp_fp16_precision": "1",
         // the NPU's wake between frames, in microseconds
         "rpc_control_latency": "10",

@@ -284,6 +284,10 @@ def reference_stateful(spec: ModelSpec, sess, d: Path, n: int) -> int:
     # a stateful graph's packed names are its own input names
     feed = {'new_img': warped, **state,
             **{name: packed[at] for name, (at, _) in spec.packed_layout.items()}}
+    # Inputs the server zero-fills itself (ModelSpec.zeroFilledInputs) are
+    # zeros here too: nav_map / navigation for the nave-input models.
+    for name in sorted(set(dtypes) - set(feed)):
+      feed[name] = np.zeros(shapes[name], dtype=dtypes[name])
     missing = set(dtypes) - set(feed)
     if missing:
       raise SystemExit(f"no value for graph input(s) {sorted(missing)}")
