@@ -18,6 +18,9 @@ public enum ModelConstants {
   /// What each layout consumes itself; every other input is an extra input.
   public static let statefulInputs = Set(Pinned.statefulInputs)
   public static let queuedInputs = Set(Pinned.queuedInputs)
+  /// Inputs the server feeds as zeros, never from the wire: the comma's
+  /// modeld produces no value for them (newer navigation inputs).
+  public static let zeroInputs = Set(Pinned.zeroInputs)
   /// An extra input is conditioning, a few floats a frame; a bigger one needs
   /// code that knows what it is, and the model is refused.
   public static let maxExtraElements = Pinned.maxExtraElements
@@ -129,7 +132,17 @@ public struct ModelSpec: Sendable, Equatable {
 
   private var extraShapes: [NamedShape] {
     let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
-    return inputShapes.filter { !consumed.contains($0.name) }.sorted { $0.name < $1.name }
+    return inputShapes.filter { !consumed.contains($0.name) && !ModelConstants.zeroInputs.contains($0.name) }
+      .sorted { $0.name < $1.name }
+  }
+
+  /// Inputs the server feeds as zeros itself, in name order: a graph shaped
+  /// like Cinque Terre V3 takes a navigation map and features the comma's
+  /// modeld does not make yet. The rest of the layout is unchanged.
+  public var zeroFilledInputs: [NamedShape] {
+    let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
+    return inputShapes.filter { ModelConstants.zeroInputs.contains($0.name) && !consumed.contains($0.name) }
+      .sorted { $0.name < $1.name }
   }
 
   // MARK: vision

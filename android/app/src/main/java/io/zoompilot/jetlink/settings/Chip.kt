@@ -49,6 +49,8 @@ object Chip {
         "SM8635" to ("Snapdragon 8s Gen 3" to 73),
         "SM8750" to ("Snapdragon 8 Elite" to 79),
         "SM8850" to ("Snapdragon 8 Elite Gen 5" to 81),
+        "SM8950" to ("Snapdragon 8 Elite Gen 6" to 85),
+        "SM8975" to ("Snapdragon 8 Elite Extreme Gen 6" to 85),
     )
 
     /** "Snapdragon 8 Gen 3", or the SoC model when this list does not know it. */

@@ -61,6 +61,9 @@ STATE_OUTPUT_PREFIX = 'next_'
 # what each layout consumes itself; every other input is an extra input
 STATEFUL_INPUTS = frozenset({STATEFUL_FRAME, 'desire', 'traffic_convention', 'action_t'})
 QUEUED_INPUTS = frozenset({'img', 'big_img', 'features_buffer', 'desire_pulse', 'traffic_convention', 'action_t'})
+# Inputs the server feeds as zeros: the comma's modeld makes no value for
+# them yet (newer navigation inputs), and the graph takes them all the same
+ZERO_INPUTS = frozenset({'nav_map', 'navigation'})
 # An extra input is conditioning, a few floats a frame. Anything bigger (a
 # camera frame, a new queue) needs code that knows what it is, so the model is
 # refused rather than packed as floats
@@ -101,7 +104,7 @@ class ModelSpec:
   def extra_input_names(self) -> tuple[str, ...]:
     """The inputs this layout does not consume itself, in name order."""
     consumed = STATEFUL_INPUTS | set(self.state_pairs) if self.stateful else QUEUED_INPUTS
-    return tuple(sorted(n for n in self.input_shapes if n not in consumed))
+    return tuple(sorted(n for n in self.input_shapes if n not in consumed and n not in ZERO_INPUTS))
 
   @property
   def unstaged_inputs(self) -> tuple[str, ...]:

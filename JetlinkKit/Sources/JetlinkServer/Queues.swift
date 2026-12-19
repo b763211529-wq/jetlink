@@ -340,6 +340,8 @@ final class PolicyQueues: FrameStaging {
   private let gathers: [(queue: RingQueue, target: StagingTarget)]
   private let desire: StagingTarget
   private let scalars: [(offset: Int, count: Int, target: StagingTarget)]
+  /// Inputs the server keeps at zero: no value on the wire (ModelSpec.zeroFilledInputs).
+  private let zeros: [(pointer: UnsafeMutableRawPointer, bytes: Int)]
   private let desireOffset: Int
   /// Where hidden_state sits in the driving output.
   private let hidden: Range<Int>
@@ -368,9 +370,14 @@ final class PolicyQueues: FrameStaging {
       let target = try StagingTarget(engine, name)
       return (packed[name]!.lowerBound * 4, engine.inputs[name]!.count, target)
     }
+    zeros = try spec.zeroFilledInputs.map { shape in
+      let target = try StagingTarget(engine, shape.name)
+      return (target.pointer, shape.count * target.type.size)
+    }
     desireOffset = packed["desire"]!.lowerBound * 4
     prevFeat = .allocate(capacity: hidden.count)
     prevFeat.initialize(repeating: 0, count: hidden.count)
+    zeroInputs()
   }
 
   deinit {
@@ -380,7 +387,12 @@ final class PolicyQueues: FrameStaging {
 
   func reset() {
     for queue in [imgQueue, bigImgQueue, featQueue, desireQueue] { queue.reset() }
+    zeroInputs()
     newClient()
+  }
+
+  private func zeroInputs() {
+    for zero in zeros { zero.pointer.initializeMemory(as: UInt8.self, repeating: 0, count: zero.bytes) }
   }
 
   func newClient() {
@@ -476,6 +488,7 @@ final class StateLoop: FrameStaging {
   /// an engine that casts on the device.
   private let frame: StagingTarget
   private let scalars: [(offset: Int, count: Int, target: StagingTarget)]
+  private let zeros: [(pointer: UnsafeMutableRawPointer, bytes: Int)]
 
   init(spec: ModelSpec, engine: any Engine) throws {
     self.engine = engine
@@ -490,10 +503,20 @@ final class StateLoop: FrameStaging {
     try engine.loopState(pairs)
     frame = try StagingTarget(engine, ModelConstants.statefulFrame)
     scalars = try spec.packedLayout.map { ($0.range.lowerBound * 4, $0.range.count, try StagingTarget(engine, $0.name)) }
+    zeros = try spec.zeroFilledInputs.map { shape in
+      let target = try StagingTarget(engine, shape.name)
+      return (target.pointer, shape.count * target.type.size)
+    }
+    zeroInputs()
   }
 
   func reset() {
     engine.resetState()
+    zeroInputs()
+  }
+
+  private func zeroInputs() {
+    for zero in zeros { zero.pointer.initializeMemory(as: UInt8.self, repeating: 0, count: zero.bytes) }
   }
 
   /// Nothing: the graph's state is not the client's; RESET_QUEUES clears it.
