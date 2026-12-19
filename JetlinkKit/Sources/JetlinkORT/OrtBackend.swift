@@ -243,7 +243,12 @@ public final class OrtBackend: EngineBackend {
   func providerOptions(_ unit: OrtUnit) -> [String: String] {
     switch unit {
     case .htp:
-      [
+      // Gen 6 (Hexagon v85) first: the QNN 2.53 runtime refuses the tuned
+      // session on this phone's HTP as INVALID_CONFIG. Use the stock HTP
+      // backend with no extra options until a build on the phone says which
+      // of the tuning options it takes.
+      if chip == "SM8950" || chip == "SM8975" { return ["backend_type": "htp"] }
+      return [
         // libQnnHtp.so with advanced activation fusion off
         // (android/qnn/htp_no_activation_fusion.c): fused, the fp16 NPU
         // failed verify_parity on six slices on an SM8650 (#18).
