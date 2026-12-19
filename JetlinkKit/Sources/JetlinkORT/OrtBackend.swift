@@ -242,11 +242,10 @@ public final class OrtBackend: EngineBackend {
   /// QNN's options for a unit, as onnxruntime 1.29 names them.
   func providerOptions(_ unit: OrtUnit) -> [String: String] {
     if case .htp = unit {
-      // Gen 6 (Hexagon v85) first: the QNN 2.53 runtime refuses the tuned
-      // session on this phone's HTP as INVALID_CONFIG. Use the stock HTP
-      // backend with no extra options until a build on the phone says which
-      // of the tuning options it takes.
-      if chip == "SM8950" || chip == "SM8975" { return ["backend_type": "htp"] }
+      // Gen 6 (v85) uses the same tuned HTP options as the other Snapdragon
+      // generations: FP16 precision (HTP's native type; fp32 was far slower
+      // and made the NPU crash), the no-activation-fusion wrapper for parity,
+      // burst clocks between frames, and mode-3 graph finalization.
       return [
         // libQnnHtp.so with advanced activation fusion off
         // (android/qnn/htp_no_activation_fusion.c): fused, the fp16 NPU
