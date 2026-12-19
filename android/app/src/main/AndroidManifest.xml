@@ -6,6 +6,13 @@
          app also installs on the emulator, which has no USB host. -->
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <!-- Snapdragon 8 Elite Gen 6 (SM8975, Hexagon v85) runs NPU jobs through
+         a vendor FastRPC scheduler that rejects the backend ("remote work
+         start failed", remote_work_control EPERM) unless the app targets
+         SDK 37 and declares this feature. Not required, so older phones
+         are unchanged. See xororz/local-dream PR #370. -->
+    <uses-feature android:name="android.hardware.npu" android:required="false" />
+
     <!-- The model catalog and downloads. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />

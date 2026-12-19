@@ -32,7 +32,7 @@ android {
         applicationId = "io.zoompilot.jetlink.android"
         // Android 12: Build.SOC_MODEL and the performance hint API.
         minSdk = 31
-        targetSdk = 36
+        targetSdk = 37
         versionCode = jetlinkVersionCode
         versionName = jetlinkVersion
         // The QNN runtime is arm64 only, and so is every Snapdragon with an NPU
@@ -120,7 +120,7 @@ configurations.all {
     // ORT 1.29 pulls qnn-runtime 2.42 (HTP skeletons only up to v81).
     // Snapdragon 8 Elite Gen 6 is Hexagon v85 and needs the v85 skeletons
     // from QNN 2.52 or later, or the HTP backend cannot start.
-    resolutionStrategy.force("com.qualcomm.qti:qnn-runtime:2.42.0")
+    resolutionStrategy.force("com.qualcomm.qti:qnn-runtime:2.53.0")
 }
 
 dependencies {
