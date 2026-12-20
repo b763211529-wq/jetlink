@@ -489,19 +489,80 @@ enum Patches {
   /// found nothing and the whole graph stayed fp16; growing from the
   /// output producers over the whole graph finds the hydras instead.
   static func outputHeads(_ g: Graph) throws -> [Int] {
-    let outputs = Set(g.outputs.map(\.key))
-    var ends = Set<Int>()
-    for (i, n) in g.nodes.enumerated() where n.outputs.contains(where: outputs.contains) {
-      ends.insert(i)
-    }
-    guard !ends.isEmpty else { return [] }
+    // Narrow region: the policy hydras' final layers and the head MLPs
+    // feeding them. Growing from every graph output (the first version of
+    // this) walked into the vision temporal-attention blocks through the
+    // output Concat, and HTP's fp32 execution of those blocks drifted
+    // worse than fp16 did (n16: lead mu[2] 0.967 vs 0.996 baseline).
+    // Seed on Gemms whose weight names a `final_layer`, take their
+    // downstream path to the graph outputs, and grow upstream from the
+    // seeds only, depth-capped, through head ops whose readers all stay
+    // inside the region.
+    var producers: [String: Int] = [:]
     var readers: [String: Set<Int>] = [:]
     for (i, n) in g.nodes.enumerated() {
-      for x in n.inputs {
-        readers[x, default: []].insert(i)
+      for o in n.outputs { producers[o] = i }
+      for x in n.inputs { readers[x, default: []].insert(i) }
+    }
+    let outputs = Set(g.outputs.map(\.key))
+    var seeds = Set<Int>()
+    for (i, n) in g.nodes.enumerated() where n.op == "Gemm" || n.op == "MatMul" {
+      // Temporal/residual hydras only: the point-policy (vision) finals
+      // pass parity in fp16, and their upstream growth reaches the
+      // attention blocks whose fp32 execution drifted worse.
+      if n.inputs.contains(where: { $0.contains("temporal_hydra.final_layer") || $0.contains("residual_hydra.final_layer") }) {
+        seeds.insert(i)
       }
     }
-    var region = Set<Int>()
+    if seeds.isEmpty {
+      // No named final layers (synthetic graphs, other model families):
+      // fall back to growing from every graph output.
+      var ends = Set<Int>()
+      for (i, n) in g.nodes.enumerated() where n.outputs.contains(where: outputs.contains) {
+        ends.insert(i)
+      }
+      guard !ends.isEmpty else { return [] }
+      var region = Set<Int>()
+      var grew = true
+      while grew {
+        grew = false
+        for i in g.nodes.indices.reversed() {
+          let n = g.nodes[i]
+          if region.contains(i) || ends.contains(i) || (!headOps.contains(n.op) && !headStructuralOps.contains(n.op)) {
+            continue
+          }
+          let allowed = region.union(ends)
+          let joins = n.outputs.allSatisfy { o in
+            guard let r = readers[o], !r.isEmpty else { return false }
+            return r.isSubset(of: allowed)
+          }
+          if joins {
+            region.insert(i)
+            grew = true
+          }
+        }
+      }
+      return region.count <= headMaxNodes ? region.sorted() : []
+    }
+    // Downstream: from the seeds to the graph outputs.
+    var ends = Set<Int>()
+    var frontier = seeds
+    while !frontier.isEmpty {
+      var next = Set<Int>()
+      for i in frontier {
+        for o in g.nodes[i].outputs {
+          if outputs.contains(o) { ends.insert(i) }
+          for r in readers[o] ?? [] where !ends.contains(r) && !seeds.contains(r) {
+            next.insert(r)
+          }
+        }
+      }
+      ends.formUnion(next)
+      frontier = next
+    }
+    // Upstream growth from the seeds, depth-capped.
+    var region = seeds
+    var depth: [Int: Int] = Dictionary(uniqueKeysWithValues: seeds.map { ($0, 0) })
     var grew = true
     while grew {
       grew = false
@@ -511,12 +572,18 @@ enum Patches {
           continue
         }
         let allowed = region.union(ends)
-        let joins = n.outputs.allSatisfy { o in
-          guard let r = readers[o], !r.isEmpty else { return false }
-          return r.isSubset(of: allowed)
+        var joins = true
+        var d = Int.max
+        for o in n.outputs {
+          guard let r = readers[o], !r.isEmpty, r.isSubset(of: allowed) else { joins = false; break }
+          for x in r { d = min(d, depth[x] ?? 0) }
         }
-        if joins {
+        // Depth 5 reaches the head MLPs' input LayerNorms (final Gemm ->
+        // residual add -> c_proj -> GELU -> c_fc -> LayerNorm) without
+        // entering the temporal trunk's attention blocks.
+        if joins && d < 5 {
           region.insert(i)
+          depth[i] = d + 1
           grew = true
         }
       }
@@ -566,7 +633,17 @@ enum Patches {
     // the Python asks the shape inferrer, Swift has none (see
     // prescaleLayerNorm), and an untyped entry here is structural data
     // the region passes through, not an fp16 tensor to widen.
-    let castUp = entries.filter { types[$0] == DataType.float16 }
+    // A prescaled LayerNorm input (`<x>__scaled`, from prescaleLayerNorm's
+    // Mul) carries no static type of its own; it is fp16 exactly when its
+    // base tensor is. Without this, a LayerNorm at the region boundary
+    // keeps an fp16 input beside fp32 weights and the graph mistypes.
+    let castUp = entries.filter { x in
+      if types[x] == DataType.float16 { return true }
+      if x.hasSuffix("__scaled") {
+        return types[String(x.dropLast("__scaled".count))] == DataType.float16
+      }
+      return false
+    }
     // Non-float initializers (indices, bounds) stay as they are; only
     // fp16 float weights are widened below.
     _ = weights
