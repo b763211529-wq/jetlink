@@ -125,11 +125,12 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 11: the tuned HTP options (fp16, burst, finalization mode 3) are
-    // part of what the compiled context was built with; an artifact from
-    // the earlier minimal-option build must be rebuilt.
-    if usesHTP { return 11 }
+    // 12: output heads (the policy hydras) run in fp32, so the graph an
+    // HTP artifact was compiled from differs from 11's.
+    // 10: the same fp32 heads on `ane-whole`.
+    if usesHTP { return 12 }
     if layout == .plain { return 6 }
+    if self == .aneWhole { return 10 }
     return policyOnNeuralEngine ? 9 : 5
   }
 

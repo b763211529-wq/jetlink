@@ -38,8 +38,16 @@ enum Patches {
   static let headOps: Set<String> = [
     "Gemm", "MatMul", "LayerNormalization", "Gelu", "Add", "Sub", "Mul", "Div", "Relu", "Sigmoid", "Tanh",
   ]
-  /// Larger than that is the trunk itself (onnx_patch.HEAD_MAX_NODES).
-  static let headMaxNodes = 64
+  /// Structural ops the head region may also grow through: they move data
+  /// without arithmetic, so running them on the fp32 tensors is exact.
+  static let headStructuralOps: Set<String> = [
+    "Cast", "Concat", "Slice", "Unsqueeze", "Gather", "Reshape", "Transpose", "Squeeze", "Expand", "Tile",
+  ]
+  /// Larger than that is the trunk itself. Raised from the Python's 64
+  /// (onnx_patch.HEAD_MAX_NODES): n16's output heads — the temporal and
+  /// point hydras behind the output Concat — run to about 150 nodes, and
+  /// the 64 cap left the whole graph fp16 on HTP.
+  static let headMaxNodes = 256
 
   /// Where the Python's `log.warning` lines go: the cases a pass declines
   /// and leaves the graph as it was.
@@ -470,15 +478,20 @@ enum Patches {
 
   // MARK: vision_heads
 
-  /// The indices, in graph order, of the heads that end the vision trunk:
-  /// grown backwards to a fixed point from the Concats that make a graph
-  /// output. Empty when there is no such Concat or the set would exceed
-  /// headMaxNodes.
-  static func visionHeads(_ g: Graph) throws -> [Int] {
-    let mask = try Split.visionMask(g)
+  /// The indices, in graph order, of the heads that produce the graph
+  /// outputs: grown backwards to a fixed point from the nodes that make a
+  /// graph output, through head and structural ops, stopping wherever a
+  /// tensor is also read from outside the region (the trunk boundary).
+  /// Empty when the set would exceed headMaxNodes.
+  ///
+  /// The Python grows only within the vision trunk, from output Concats.
+  /// n16's outputs come from policy hydras behind a Cast, so that growth
+  /// found nothing and the whole graph stayed fp16; growing from the
+  /// output producers over the whole graph finds the hydras instead.
+  static func outputHeads(_ g: Graph) throws -> [Int] {
     let outputs = Set(g.outputs.map(\.key))
     var ends = Set<Int>()
-    for (i, n) in g.nodes.enumerated() where n.op == "Concat" && n.outputs.contains(where: outputs.contains) {
+    for (i, n) in g.nodes.enumerated() where n.outputs.contains(where: outputs.contains) {
       ends.insert(i)
     }
     guard !ends.isEmpty else { return [] }
@@ -494,7 +507,7 @@ enum Patches {
       grew = false
       for i in g.nodes.indices.reversed() {
         let n = g.nodes[i]
-        if region.contains(i) || !mask[i] || !headOps.contains(n.op) || n.outputs.contains(where: outputs.contains) {
+        if region.contains(i) || ends.contains(i) || (!headOps.contains(n.op) && !headStructuralOps.contains(n.op)) {
           continue
         }
         let allowed = region.union(ends)
@@ -513,18 +526,19 @@ enum Patches {
 
   // MARK: heads_in_fp32
 
-  /// Runs `visionHeads` in fp32: a Cast up before the first head reads each
-  /// entry, fp32 copies of the fp16 head weights, a Cast down after each
-  /// exit. Returns how many nodes moved, 0 with a warning when it found no
-  /// heads it could move.
+  /// Runs `outputHeads` in fp32: a Cast up before the first head reads each
+  /// fp16 entry, fp32 copies of the fp16 head weights, a Cast down after
+  /// each exit. Entries already fp32 (or non-float, like Gather indices)
+  /// pass through unchanged. Returns how many nodes moved, 0 with a
+  /// warning when it found no heads it could move.
   ///
   /// The fp32 copies are not made here: each is a recipe over the fp16
   /// bytes, carried out band by band when the part is written.
   static func headsInFP32(_ g: inout Graph, _ src: Source) throws -> Int {
-    let index = try visionHeads(g)
+    let index = try outputHeads(g)
     guard !index.isEmpty else {
       log.warning(
-        "heads_in_fp32: no heads found after the vision trunk (no output Concat they feed, or more than \(headMaxNodes) nodes); the whole graph stays fp16"
+        "heads_in_fp32: no output heads found (or more than \(headMaxNodes) nodes); the whole graph stays fp16"
       )
       return 0
     }
@@ -546,29 +560,24 @@ enum Patches {
       }
     }
     let types = staticTypes(g)
-    // Python asks the shape inferrer for an entry the file does not type;
-    // Swift has none (see prescaleLayerNorm).
-    if let untyped = entries.filter({ types[$0] == nil }).sorted(by: pyLess).first {
-      throw OnnxError("the export records no type for \(untyped); this model cannot be prepared on iPhone or iPad")
-    }
-    let notFP16 = entries.filter { types[$0] != DataType.float16 }.sorted(by: pyLess)
-    guard notFP16.isEmpty else {
-      log.warning("heads_in_fp32: a head reads \(pyStrList(notFP16)), which is not fp16; the whole graph stays fp16")
-      return 0
-    }
-    let odd = weights.filter {
-      let type = g.initializers[initializers[$0]!].elementType
-      return type != DataType.float16 && type != DataType.float
-    }.sorted(by: pyLess)
-    guard odd.isEmpty else {
-      log.warning("heads_in_fp32: head weights \(pyStrList(odd)) are neither fp16 nor fp32; the whole graph stays fp16")
-      return 0
-    }
+    // Only fp16 entries are cast up. An entry already fp32 feeds the fp32
+    // heads as it is; a non-float entry (Gather indices, Slice bounds)
+    // keeps its type. An entry the file does not type is left alone too:
+    // the Python asks the shape inferrer, Swift has none (see
+    // prescaleLayerNorm), and an untyped entry here is structural data
+    // the region passes through, not an fp16 tensor to widen.
+    let castUp = entries.filter { types[$0] == DataType.float16 }
+    // Non-float initializers (indices, bounds) stay as they are; only
+    // fp16 float weights are widened below.
+    _ = weights
     var readOutside = Set<String>()
     for (j, n) in g.nodes.enumerated() where !heads.contains(j) {
       readOutside.formUnion(n.inputs)
     }
     let exits = produced.intersection(readOutside)
+    // Only fp16 exits are cast back down. An exit the graph already
+    // typed fp32 (a state slice, say) leaves the fp32 region as fp32.
+    let exitsFP16 = exits.filter { types[$0] == DataType.float16 }
     var wide: [String: String] = [:]
     for w in weights.sorted(by: pyLess) {
       let weight = g.initializers[initializers[w]!]
@@ -577,6 +586,15 @@ enum Patches {
       if initializers[wide[w]!] == nil {
         g.initializers.append(try widenedTensor(weight, wide[w]!, src))
       }
+    }
+    // LayerNorms prescaleLayerNorm already scaled (input `<x>__scaled`
+    // from a `<x>__prescale` Mul): in fp32 the scaling no longer guards
+    // against overflow, and an unadjusted epsilon would act 64x larger.
+    // Compensate exactly (k^2 is a power of two), as in the prescale
+    // epsilon fix, so the norm stays the same function.
+    var prescaled = Set<String>()
+    for n in g.nodes where n.displayName.hasSuffix("__prescale") {
+      prescaled.formUnion(n.outputs)
     }
     var new: [Node] = []
     new.reserveCapacity(g.nodes.count + entries.count + exits.count)
@@ -587,9 +605,14 @@ enum Patches {
         continue
       }
       var n = node
+      if n.op == "LayerNormalization", let first = n.inputs.first, prescaled.contains(first) {
+        for a in n.attributes.indices where n.attributes[a].name == "epsilon" {
+          n.attributes[a] = .float("epsilon", n.attributes[a].f / Float(layerNormPrescale * layerNormPrescale))
+        }
+      }
       for i in n.inputs.indices {
         let x = n.inputs[i]
-        if entries.contains(x) {
+        if castUp.contains(x) {
           if !cast.contains(x) {
             cast.insert(x)
             new.append(
@@ -598,14 +621,14 @@ enum Patches {
                 attributes: [.int("to", Int64(DataType.float))]))
           }
           n.inputs[i] = "\(x)__fp32"
-        } else if exits.contains(x) {
+        } else if exitsFP16.contains(x) {
           n.inputs[i] = "\(x)__fp32"
         } else if let w = wide[x] {
           n.inputs[i] = w
         }
       }
-      let back = n.outputs.filter(exits.contains)
-      for i in n.outputs.indices where exits.contains(n.outputs[i]) {
+      let back = n.outputs.filter(exitsFP16.contains)
+      for i in n.outputs.indices where exitsFP16.contains(n.outputs[i]) {
         n.outputs[i] = "\(n.outputs[i])__fp32"
       }
       new.append(n)
@@ -622,6 +645,7 @@ enum Patches {
     // What the heads compute inside is fp32 now; the value infos said fp16.
     let inside = produced.subtracting(exits)
     g.valueInfo.removeAll { inside.contains($0.key) }
+    log.warning("heads_in_fp32: moved \(index.count) output head nodes to fp32")
     return index.count
   }
 

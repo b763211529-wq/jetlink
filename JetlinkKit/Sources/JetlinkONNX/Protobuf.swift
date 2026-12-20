@@ -303,6 +303,13 @@ struct Encoded {
     varintField(number, UInt64(bitPattern: value))
   }
 
+  /// A float field: fixed32, little-endian, as protobuf writes it.
+  mutating func floatField(_ number: Int, _ value: Float) {
+    tag(number, .fixed32)
+    let bits = value.bitPattern.littleEndian
+    for shift in [0, 8, 16, 24] { byte(UInt8(truncatingIfNeeded: bits >> shift)) }
+  }
+
   mutating func stringField(_ number: Int, _ value: String) {
     tag(number, .bytes)
     let utf8 = value.utf8

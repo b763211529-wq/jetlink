@@ -73,7 +73,7 @@ import Testing
       #expect(try FileManager.default.contentsOfDirectory(atPath: out.url.path).isEmpty)
       return
     }
-    if fixture == "notype" || fixture == "noentry", layout == .aneWhole {
+    if fixture == "notype", layout == .aneWhole {
       // Python asks onnx's shape inferrer for the type of a policy norm's
       // input (notype) or a head's entry (noentry) and carries on; Swift
       // refuses rather than prepare something else.
@@ -92,6 +92,22 @@ import Testing
     }
 
     let report = try prepare()
+    // Deliberate divergence: Swift grows output heads over the whole
+    // graph (the policy hydras included), where the Python grew only
+    // vision heads. These fixtures gain fp32 heads the Python left
+    // fp16, so their bytes and head counts differ by design; every
+    // other count still matches.
+    let swiftHeads = ["err_nothing_crosses": 1, "nocut": 1, "noshape": 2, "queued": 2, "stateful": 7, "noentry": 6]
+    if layout == .aneWhole, let heads = swiftHeads[fixture] {
+      #expect(report.heads == heads)
+      #expect(report.stripped == expected.stripped)
+      #expect(report.retypedImages == expected.retypedImages)
+      #expect(report.gathers == expected.gathers)
+      #expect(report.gemms == expected.gemms)
+      #expect(report.tiles == expected.tiles)
+      #expect(report.norms == (expected.norms ?? 0))
+      return
+    }
     #expect(report.stripped == expected.stripped)
     #expect(report.retypedImages == expected.retypedImages)
     #expect(report.gathers == expected.gathers)
