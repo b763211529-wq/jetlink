@@ -141,7 +141,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 19: diagnostic build, fifth round: the comparison replays captured
     // real frames 0-3 (shared-state and independent-state), and the EP
     // context's node list is logged.
-    if usesHTP { return 19 }
+    // 20: diagnostic build, sixth round: feeds are read from the app's
+    // external files dir (no storage permission for /sdcard/Download).
+    if usesHTP { return 20 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -531,11 +533,22 @@ public final class OrtBackend: EngineBackend {
       }
     }
 
-    // Real captured frames when the user pushed them (frame<k>_<input>.bin
-    // under /sdcard/Download/jetlink-diag, made by make_diag_feeds.py);
-    // otherwise one synthetic frame, which cannot reproduce the real drift.
-    let feedDir = URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true)
-    let haveFeeds = FileManager.default.fileExists(atPath: feedDir.appending(path: "frame0_new_img.bin").path)
+    // Real captured frames when the user pushed them (frame<k>_<input>.bin,
+    // made by make_diag_feeds.py); otherwise one synthetic frame, which
+    // cannot reproduce the real drift. The app has no storage permission,
+    // so the feeds live in its external files dir (readable without one);
+    // /sdcard/Download is only a fallback candidate. Readability is
+    // probed with an actual read: fileExists passes where reads are denied.
+    let feedDir: URL = {
+      var candidates: [URL] = []
+      let parts = diagDir.pathComponents
+      if let i = parts.firstIndex(of: "files"), i >= 1 {
+        candidates.append(URL(fileURLWithPath: "/sdcard/Android/data/\(parts[i - 1])/files/jetlink-diag", isDirectory: true))
+      }
+      candidates.append(URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true))
+      return candidates.first { (try? Data(contentsOf: $0.appending(path: "frame0_desire.bin"))) != nil } ?? candidates[0]
+    }()
+    let haveFeeds = (try? Data(contentsOf: feedDir.appending(path: "frame0_new_img.bin"))) != nil
     if haveFeeds {
       log.info("diag: replaying captured frames 0-3 from \(feedDir.path)")
       func fillFrame(_ frame: Int) throws {

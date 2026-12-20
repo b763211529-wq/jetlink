@@ -105,7 +105,8 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
       if nativeCoreML, let native = CoreMLSession.make(plan: plan) {
         chain.append(native)
       } else {
-        chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, config: plan.config, threads: plan.threads, label: plan.label))
+        chain.append(
+          try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, config: plan.config, threads: plan.threads, label: plan.label))
       }
     }
     self.chain = chain
