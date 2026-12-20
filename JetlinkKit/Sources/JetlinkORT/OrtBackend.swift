@@ -134,7 +134,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 16: diagnostic build, second round: profile the prepared graph in a
     // plain session (no EP context) so per-node providers are the original
     // graph's assignment, not the context wrapper's.
-    if usesHTP { return 16 }
+    // 17: diagnostic build, third round: the plain profile runs on a copy
+    // kept aside before compileContext deletes the prepared source.
+    if usesHTP { return 17 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -325,8 +327,15 @@ public final class OrtBackend: EngineBackend {
       let text = try? String(contentsOf: csv, encoding: .utf8)
     {
       let lines = text.split(separator: "\n")
-      let ops = Set(lines.dropFirst().map { String($0.split(separator: ",").first ?? "") }).filter { !$0.isEmpty }
-      log.info("diag: qnn_profile.csv \(lines.count) lines, \(ops.count) distinct first-column values")
+      // The op-name column is not the first; find it from the header row.
+      let header = lines.first.map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } } ?? []
+      let opColumn = header.firstIndex { $0.lowercased().contains("op") } ?? 0
+      log.info("diag: qnn_profile.csv \(lines.count) lines, header: \(header.joined(separator: " | "))")
+      let ops = Set(lines.dropFirst().map { line -> String in
+        let fields = line.split(separator: ",")
+        return opColumn < fields.count ? String(fields[opColumn]).trimmingCharacters(in: .whitespaces) : ""
+      }).filter { !$0.isEmpty }
+      log.info("diag: qnn_profile.csv \(ops.count) distinct op values in column \(opColumn)")
       if ops.count <= 300 {
         let sorted = ops.sorted()
         for chunk in stride(from: 0, to: sorted.count, by: 40) {
@@ -386,6 +395,17 @@ public final class OrtBackend: EngineBackend {
 
       let took = (expect["compile_seconds"] as? NSNumber)?.doubleValue ?? OrtBackend.expectedCompileSeconds
       let compileStarted = Date()
+      // Diagnostic build: compileContext deletes each prepared source once
+      // its EP context exists, so keep a copy for the plain-session
+      // profile below. Removed again once that profile has run.
+      let diagDir = staged.appending(path: "diag", directoryHint: .isDirectory)
+      var plainCopies: [String: URL] = [:]
+      for (session, part) in zip(sessions, prepared.parts) where session.unit == .htp {
+        try FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
+        let copy = diagDir.appending(path: "plain-\(part.file)")
+        try FileManager.default.copyItem(at: staged.appending(path: part.file), to: copy)
+        plainCopies[session.name] = copy
+      }
       var manifest: [[String: Any]] = []
       for (session, part) in zip(sessions, prepared.parts) {
         let entry = session.unit.entry(model: part.file, session: session.name)
@@ -421,16 +441,17 @@ public final class OrtBackend: EngineBackend {
       // Diagnostic build: the EP-context sessions above only ever show
       // their one wrapper node. Profile the prepared graph in a plain
       // session instead, where partitioning assigns the original nodes.
-      for (session, part) in zip(sessions, prepared.parts) where session.unit == .htp {
-        let diagDir = staged.appending(path: "diag", directoryHint: .isDirectory)
+      for (session, _) in zip(sessions, prepared.parts) where session.unit == .htp {
+        guard let copy = plainCopies[session.name] else { continue }
         let plan = SessionPlan(
-          model: staged.appending(path: part.file), provider: "QNN",
+          model: copy, provider: "QNN",
           options: providerOptions(.htp, diagDir: diagDir),
           config: ["jl.profiling_prefix": diagDir.appending(path: "ort_profile_plain").path],
           label: "QNN(htp-diag)", usesNeuralEngine: true)
         let engine = try OrtEngine(plans: [plan], device: deviceTag(), keepAlive: false, keepCPUWarm: false)
         try engine.run()
         engine.close()
+        try? FileManager.default.removeItem(at: copy)
         log.info("diag: plain-session profile run done for \(session.name)")
       }
       summarizeDiagnostics(in: staged.appending(path: "diag", directoryHint: .isDirectory))
