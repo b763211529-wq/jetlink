@@ -63,7 +63,8 @@ STATEFUL_INPUTS = frozenset({STATEFUL_FRAME, 'desire', 'traffic_convention', 'ac
 QUEUED_INPUTS = frozenset({'img', 'big_img', 'features_buffer', 'desire_pulse', 'traffic_convention', 'action_t'})
 # Inputs the server feeds as zeros: the comma's modeld makes no value for
 # them yet (newer navigation inputs), and the graph takes them all the same
-ZERO_INPUTS = frozenset({'nav_map', 'navigation'})
+# Experiment: carry nav_map/navigation as ordinary extra inputs (parity check)
+ZERO_INPUTS = frozenset()
 # An extra input is conditioning, a few floats a frame. Anything bigger (a
 # camera frame, a new queue) needs code that knows what it is, so the model is
 # refused rather than packed as floats

@@ -125,9 +125,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 16: the tuned HTP options are part of what the compiled context was
-    // built with; 16 is fp32 HTP precision (fp16 off) for the Gen 6 parity check.
-    if usesHTP { return 16 }
+    // 17: the tuned HTP options are part of what the compiled context was
+    // built with; 17 carries the nav_map/navigation inputs as wire extras for
+    // the Gen 6 parity check (not zero-filled).
+    if usesHTP { return 17 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }

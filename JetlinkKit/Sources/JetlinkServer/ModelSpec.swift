@@ -24,6 +24,9 @@ public enum ModelConstants {
   /// An extra input is conditioning, a few floats a frame; a bigger one needs
   /// code that knows what it is, and the model is refused.
   public static let maxExtraElements = Pinned.maxExtraElements
+  /// Extra inputs allowed over the conditioning cap: the navigation inputs of
+  /// the newer graphs (nav_map [1,1,256,256], navigation [1,47]).
+  public static let oversizedExtraInputs: Set<String> = ["navigation", "nav_map"]
 }
 
 public struct NamedShape: Sendable, Equatable {

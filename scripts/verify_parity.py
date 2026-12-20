@@ -168,7 +168,7 @@ def capture(args) -> int:
   elif args.ffs:
     client = JetlinkClient.open_ffs(args.ffs_mount, gadget=args.gadget, want_hidden=True)
   elif args.host:
-    client = JetlinkClient.open_tcp(args.host, args.port, want_hidden=True)
+    client = JetlinkClient.open_tcp(args.host, args.port, want_hidden=True, deadline=30.0)
   else:
     print(f"waiting up to {args.listen_timeout:.0f}s for a peer to dial {args.listen}...")
     client = JetlinkClient.open_listen(args.listen, args.listen_timeout, want_hidden=True)
