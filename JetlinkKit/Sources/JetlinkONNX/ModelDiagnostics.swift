@@ -25,4 +25,15 @@ public enum ModelDiagnostics {
       return exposed
     }
   }
+
+  /// Every node's "opType name", in graph order. On an EP-context model
+  /// this shows the fused EPContext node(s) and any nodes left outside
+  /// them, which is the shipped artifact's fallback set.
+  public static func nodeSummary(source: URL) throws -> [String] {
+    let data = try Data(contentsOf: source, options: .alwaysMapped)
+    return try data.withUnsafeBytes { buf in
+      let (_, g) = try Decode.preparable(Source(bytes: buf))
+      return g.nodes.map { "\($0.op) \($0.name ?? "")" }
+    }
+  }
 }

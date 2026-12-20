@@ -138,7 +138,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // kept aside before compileContext deletes the prepared source.
     // 18: diagnostic build, fourth round: CPU-vs-QNN intermediate
     // comparison on an exposed-outputs copy of the prepared graph.
-    if usesHTP { return 18 }
+    // 19: diagnostic build, fifth round: the comparison replays captured
+    // real frames 0-3 (shared-state and independent-state), and the EP
+    // context's node list is logged.
+    if usesHTP { return 19 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -329,14 +332,19 @@ public final class OrtBackend: EngineBackend {
       let text = try? String(contentsOf: csv, encoding: .utf8)
     {
       let lines = text.split(separator: "\n")
+      for line in lines.prefix(3) {
+        log.info("diag: qnn_profile.csv head: \(line)")
+      }
       // The op-name column is not the first; find it from the header row.
       let header = lines.first.map { $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } } ?? []
       let opColumn = header.firstIndex { $0.lowercased().contains("op") } ?? 0
       log.info("diag: qnn_profile.csv \(lines.count) lines, header: \(header.joined(separator: " | "))")
-      let ops = Set(lines.dropFirst().map { line -> String in
-        let fields = line.split(separator: ",")
-        return opColumn < fields.count ? String(fields[opColumn]).trimmingCharacters(in: .whitespaces) : ""
-      }).filter { !$0.isEmpty }
+      let ops = Set(
+        lines.dropFirst().map { line -> String in
+          let fields = line.split(separator: ",")
+          return opColumn < fields.count ? String(fields[opColumn]).trimmingCharacters(in: .whitespaces) : ""
+        }
+      ).filter { !$0.isEmpty }
       log.info("diag: qnn_profile.csv \(ops.count) distinct op values in column \(opColumn)")
       if ops.count <= 300 {
         let sorted = ops.sorted()
@@ -347,7 +355,8 @@ public final class OrtBackend: EngineBackend {
     }
   }
 
-  private func summarizeProfile(_ file: URL) {    guard let data = try? Data(contentsOf: file),
+  private func summarizeProfile(_ file: URL) {
+    guard let data = try? Data(contentsOf: file),
       let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
     else {
       log.warning("diag: cannot parse \(file.lastPathComponent)")
@@ -377,10 +386,13 @@ public final class OrtBackend: EngineBackend {
   }
 
   /// Diagnostic build: run the prepared graph with intermediates exposed
-  /// on the CPU and on QNN with the same synthetic frame (image inputs
-  /// pseudo-random, state zero, as at frame 0), and log per-tensor
-  /// agreement. The first tensor in topological order whose agreement
-  /// breaks is where HTP execution first diverges.
+  /// on the CPU and on QNN with the same inputs, and log per-tensor
+  /// agreement. With captured frame feeds on the device
+  /// (/sdcard/Download/jetlink-diag) it replays real frames 0-3, shared
+  /// state first (localizes per-frame execution divergence), then
+  /// independent state (shows compounding). Without feeds it falls back
+  /// to one synthetic frame, whose divergence is diffuse and cannot
+  /// localize the real drift.
   func compareIntermediates(model: URL, diagDir: URL) throws {
     let cuts = [
       // off-policy temporal attention, layers 0, 1 and 3
@@ -410,47 +422,46 @@ public final class OrtBackend: EngineBackend {
       buffers.append(p)
       return p
     }
-    // One synthetic frame: image inputs pseudo-random in [0, 1), the rest
-    // zero, state zero as at frame 0. Both sessions read the same inputs.
-    var rng: UInt64 = 0x9E3779B97F4A7C15
-    func nextRandom() -> Float {
-      rng = rng &* 6364136223846793005 &+ 1442695040888963407
-      return Float(rng >> 40) / Float(1 << 24)
-    }
-    var inputs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+    // Inputs: one buffer per graph input, shared by both sessions. State
+    // inputs are fed from the CPU session's next_state outputs (shared
+    // mode) or each session's own (independent mode).
+    var inputBuffers: [String: UnsafeMutableRawPointer] = [:]
+    var inputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
     for spec in cpu.inputs {
       let p = buffer(spec)
-      if spec.name.contains("img") {
-        switch spec.type {
-        case .float16:
-          let out = p.bindMemory(to: UInt16.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = Float16(nextRandom()).bitPattern }
-        case .float:
-          let out = p.bindMemory(to: Float.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = nextRandom() }
-        case .uint8:
-          let out = p.bindMemory(to: UInt8.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = UInt8(nextRandom() * 255) }
-        default:
-          break
-        }
-      }
-      inputs.append((spec, p))
+      inputBuffers[spec.name] = p
+      inputPairs.append((spec, p))
     }
-    func run(_ session: OrtSession) throws -> [String: UnsafeMutableRawPointer] {
-      var outputs: [String: UnsafeMutableRawPointer] = [:]
+    let statePairs: [(input: TensorSpec, output: String)] = cpu.inputs.compactMap { spec in
+      let next = "next_" + spec.name
+      return spec.name.hasPrefix("state_") && cpu.outputs.contains { $0.name == next } ? (spec, next) : nil
+    }
+    var ownStateBuffers: [String: UnsafeMutableRawPointer] = [:]
+    var ownInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+    for spec in cpu.inputs {
+      if statePairs.contains(where: { $0.input.name == spec.name }) {
+        let p = buffer(spec)
+        ownStateBuffers[spec.name] = p
+        ownInputPairs.append((spec, p))
+      } else {
+        ownInputPairs.append((spec, inputBuffers[spec.name]!))
+      }
+    }
+    func outputBuffers(_ session: OrtSession) -> ([String: UnsafeMutableRawPointer], [(TensorSpec, UnsafeMutableRawPointer)]) {
+      var byName: [String: UnsafeMutableRawPointer] = [:]
       var pairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
       for spec in session.outputs {
         let p = buffer(spec)
-        outputs[spec.name] = p
+        byName[spec.name] = p
         pairs.append((spec, p))
       }
-      let binding = try session.bind(inputs: inputs, outputs: pairs)
-      try binding.run()
-      return outputs
+      return (byName, pairs)
     }
-    let cpuOut = try run(cpu)
-    let qnnOut = try run(qnn)
+    let (cpuOut, cpuOutPairs) = outputBuffers(cpu)
+    let (qnnOut, qnnOutPairs) = outputBuffers(qnn)
+    let cpuBinding = try cpu.bind(inputs: inputPairs, outputs: cpuOutPairs)
+    let qnnSharedBinding = try qnn.bind(inputs: inputPairs, outputs: qnnOutPairs)
+    let qnnOwnBinding = try qnn.bind(inputs: ownInputPairs, outputs: qnnOutPairs)
 
     func floats(_ spec: TensorSpec, _ p: UnsafeMutableRawPointer) -> [Float] {
       switch spec.type {
@@ -474,29 +485,130 @@ public final class OrtBackend: EngineBackend {
         return []
       }
     }
-    var rows: [(name: String, corr: Double, relRMS: Double, gain: Double)] = []
-    for spec in cpu.outputs {
-      guard spec.type == .float || spec.type == .float16, let a = cpuOut[spec.name], let b = qnnOut[spec.name] else { continue }
-      let x = floats(spec, a)
-      let y = floats(spec, b)
-      let n = Double(x.count)
-      var mx = 0.0, my = 0.0
-      for i in x.indices { mx += Double(x[i]); my += Double(y[i]) }
-      mx /= n; my /= n
-      var sxy = 0.0, sxx = 0.0, syy = 0.0, sdd = 0.0
-      for i in x.indices {
-        let dx = Double(x[i]) - mx, dy = Double(y[i]) - my
-        sxy += dx * dy; sxx += dx * dx; syy += dy * dy
-        let d = Double(y[i]) - Double(x[i])
-        sdd += d * d
+    func compare(frame: Int, fullTable: Bool) {
+      var rows: [(name: String, corr: Double, relRMS: Double, gain: Double)] = []
+      for spec in cpu.outputs {
+        guard spec.type == .float || spec.type == .float16, let a = cpuOut[spec.name], let b = qnnOut[spec.name] else { continue }
+        let x = floats(spec, a)
+        let y = floats(spec, b)
+        let n = Double(x.count)
+        var mx = 0.0, my = 0.0
+        for i in x.indices { mx += Double(x[i]); my += Double(y[i]) }
+        mx /= n; my /= n
+        var sxy = 0.0, sxx = 0.0, syy = 0.0, sdd = 0.0
+        for i in x.indices {
+          let dx = Double(x[i]) - mx, dy = Double(y[i]) - my
+          sxy += dx * dy; sxx += dx * dx; syy += dy * dy
+          let d = Double(y[i]) - Double(x[i])
+          sdd += d * d
+        }
+        let corr = sxx > 0 && syy > 0 ? sxy / (sxx * syy).squareRoot() : 1
+        let relRMS = sxx > 0 ? (sdd / sxx).squareRoot() : 0
+        let gain = sxx > 0 ? sxy / sxx : 1
+        rows.append((spec.name, corr, relRMS, gain))
       }
-      let corr = sxx > 0 && syy > 0 ? sxy / (sxx * syy).squareRoot() : 1
-      let relRMS = sxx > 0 ? (sdd / sxx).squareRoot() : 0
-      let gain = sxx > 0 ? sxy / sxx : 1
-      rows.append((spec.name, corr, relRMS, gain))
+      let sorted = rows.sorted(by: { $0.relRMS > $1.relRMS })
+      for row in fullTable ? sorted : Array(sorted.prefix(8)) {
+        log.info(
+          "diag f\(frame) tensor \(row.name): corr \(String(format: "%.6f", row.corr)) relRMS \(String(format: "%.5f", row.relRMS)) gain \(String(format: "%.4f", row.gain))"
+        )
+      }
+      if let out = rows.first(where: { $0.name == "outputs" }) {
+        log.info(
+          "diag f\(frame) outputs: corr \(String(format: "%.6f", out.corr)) relRMS \(String(format: "%.5f", out.relRMS)) gain \(String(format: "%.4f", out.gain))"
+        )
+      }
     }
-    for row in rows.sorted(by: { $0.relRMS > $1.relRMS }) {
-      log.info("diag tensor \(row.name): corr \(String(format: "%.6f", row.corr)) relRMS \(String(format: "%.5f", row.relRMS)) gain \(String(format: "%.4f", row.gain))")
+    func advanceState(from outputs: [String: UnsafeMutableRawPointer], into targets: [String: UnsafeMutableRawPointer]) {
+      for pair in statePairs {
+        guard let src = outputs[pair.output], let dst = targets[pair.input.name] else { continue }
+        dst.copyMemory(from: src, byteCount: pair.input.byteCount)
+      }
+    }
+    func zeroState(_ targets: [String: UnsafeMutableRawPointer]) {
+      for pair in statePairs {
+        targets[pair.input.name]?.initializeMemory(as: UInt8.self, repeating: 0, count: pair.input.byteCount)
+      }
+    }
+
+    // Real captured frames when the user pushed them (frame<k>_<input>.bin
+    // under /sdcard/Download/jetlink-diag, made by make_diag_feeds.py);
+    // otherwise one synthetic frame, which cannot reproduce the real drift.
+    let feedDir = URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true)
+    let haveFeeds = FileManager.default.fileExists(atPath: feedDir.appending(path: "frame0_new_img.bin").path)
+    if haveFeeds {
+      log.info("diag: replaying captured frames 0-3 from \(feedDir.path)")
+      func fillFrame(_ frame: Int) throws {
+        for name in ["new_img", "desire", "traffic_convention", "action_t"] {
+          guard let spec = cpu.inputs.first(where: { $0.name == name }), let p = inputBuffers[name] else { continue }
+          let data = try Data(contentsOf: feedDir.appending(path: "frame\(frame)_\(name).bin"))
+          guard data.count == spec.byteCount else {
+            throw OrtError("diag feed frame\(frame)_\(name).bin is \(data.count) bytes, graph wants \(spec.byteCount)")
+          }
+          data.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: spec.byteCount) }
+        }
+      }
+      func checkReference(_ frame: Int) {
+        guard let spec = cpu.outputs.first(where: { $0.name == "outputs" }), let p = cpuOut["outputs"],
+          let data = try? Data(contentsOf: feedDir.appending(path: "frame\(frame)_ref_outputs.bin")), data.count == spec.byteCount
+        else { return }
+        let mine = floats(spec, p)
+        let ref = data.withUnsafeBytes {
+          Array(UnsafeBufferPointer(start: $0.baseAddress!.bindMemory(to: Float.self, capacity: spec.count), count: spec.count))
+        }
+        var maxDiff = 0.0
+        for i in mine.indices { maxDiff = max(maxDiff, abs(Double(mine[i]) - Double(ref[i]))) }
+        log.info("diag f\(frame) cpu-vs-reference outputs max abs diff \(String(format: "%.6f", maxDiff))")
+      }
+      // Shared-state replay: both sessions read the CPU session's state,
+      // so per-frame execution divergence localizes without compounding.
+      zeroState(inputBuffers)
+      for frame in 0..<4 {
+        try fillFrame(frame)
+        try cpuBinding.run()
+        try qnnSharedBinding.run()
+        checkReference(frame)
+        compare(frame: frame, fullTable: frame == 0)
+        advanceState(from: cpuOut, into: inputBuffers)
+      }
+      // Independent-state replay: each session feeds its own state back,
+      // as the link does; only the outputs line is logged per frame.
+      zeroState(inputBuffers)
+      zeroState(ownStateBuffers)
+      for frame in 0..<4 {
+        try fillFrame(frame)
+        try cpuBinding.run()
+        try qnnOwnBinding.run()
+        compare(frame: frame, fullTable: false)
+        advanceState(from: cpuOut, into: inputBuffers)
+        advanceState(from: qnnOut, into: ownStateBuffers)
+      }
+    } else {
+      log.warning("diag: no captured feeds in \(feedDir.path); synthetic frame only (cannot reproduce the real drift)")
+      var rng: UInt64 = 0x9E3779B97F4A7C15
+      func nextRandom() -> Float {
+        rng = rng &* 6364136223846793005 &+ 1442695040888963407
+        return Float(rng >> 40) / Float(1 << 24)
+      }
+      for spec in cpu.inputs where spec.name.contains("img") {
+        guard let p = inputBuffers[spec.name] else { continue }
+        switch spec.type {
+        case .float16:
+          let out = p.bindMemory(to: UInt16.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = Float16(nextRandom()).bitPattern }
+        case .float:
+          let out = p.bindMemory(to: Float.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = nextRandom() }
+        case .uint8:
+          let out = p.bindMemory(to: UInt8.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = UInt8(nextRandom() * 255) }
+        default:
+          break
+        }
+      }
+      try cpuBinding.run()
+      try qnnSharedBinding.run()
+      compare(frame: 0, fullTable: true)
     }
   }
 
@@ -540,7 +652,18 @@ public final class OrtBackend: EngineBackend {
           try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
           manifest.append(entry)
         case .htp:
-          manifest.append(entry.merging(["model": try compileContext(session.name, file: part.file, in: staged, took: took, report: report)]) { $1 })
+          let ctxFile = try compileContext(session.name, file: part.file, in: staged, took: took, report: report)
+          manifest.append(entry.merging(["model": ctxFile]) { $1 })
+          // Diagnostic build: the context graph's nodes are the shipped
+          // fallback set (EPContext fused nodes plus whatever stayed out).
+          if let nodes = try? ModelDiagnostics.nodeSummary(source: staged.appending(path: ctxFile)) {
+            let fused = nodes.filter { $0.hasPrefix("EPContext") }
+            let rest = nodes.filter { !$0.hasPrefix("EPContext") }
+            log.info("diag: context \(ctxFile): \(nodes.count) nodes, \(fused.count) EPContext, \(rest.count) outside")
+            for chunk in stride(from: 0, to: rest.count, by: 40) {
+              log.info("diag: context non-EPContext nodes: \(rest[chunk..<min(chunk + 40, rest.count)].joined(separator: ", "))")
+            }
+          }
         case .qnnGPU, .cpu:
           manifest.append(entry)
         }
