@@ -125,10 +125,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 15: the tuned HTP options are part of what the compiled context was
-    // built with; 15 is the graph config list with its NULL terminator fixed
-    // (high-precision sigmoid and precision compensation now actually passed).
-    if usesHTP { return 15 }
+    // 16: the tuned HTP options are part of what the compiled context was
+    // built with; 16 is fp32 HTP precision (fp16 off) for the Gen 6 parity check.
+    if usesHTP { return 16 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -259,7 +258,7 @@ public final class OrtBackend: EngineBackend {
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
         // the slowest finalization and the fastest graph: it runs once, at build
         "htp_graph_finalization_optimization_mode": "3",
-        "enable_htp_fp16_precision": "1",
+        "enable_htp_fp16_precision": "0",
         // the NPU's wake between frames, in microseconds
         "rpc_control_latency": "10",
         "qnn_context_priority": "high",
