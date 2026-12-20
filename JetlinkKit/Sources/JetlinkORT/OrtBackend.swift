@@ -131,7 +131,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 15: diagnostic build (gen6-diag-qnn): same graph and options as 11,
     // bumped only so the phone recompiles and the verbose partition and
     // profiling logs are captured.
-    if usesHTP { return 15 }
+    // 16: diagnostic build, second round: profile the prepared graph in a
+    // plain session (no EP context) so per-node providers are the original
+    // graph's assignment, not the context wrapper's.
+    if usesHTP { return 16 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -306,37 +309,59 @@ public final class OrtBackend: EngineBackend {
 
   /// Diagnostic build: after a run, say which nodes onnxruntime executed
   /// outside QNN (the CPU fallback set) and where the raw profiles are.
-  /// The prove-it-runs engine's sessions flush their profiles on close.
+  /// Each profiling json is summarized on its own: the plain session's
+  /// (ort_profile_plain_*) is the one that names the original graph's
+  /// nodes; the EP-context sessions only ever show their wrapper node.
   func summarizeDiagnostics(in diagDir: URL) {
     let files = (try? FileManager.default.contentsOfDirectory(at: diagDir, includingPropertiesForKeys: nil)) ?? []
     for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
       let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
       log.info("diag file \(file.path) (\(size) bytes)")
     }
-    guard let profile = files.filter({ $0.pathExtension == "json" }).max(by: { $0.lastPathComponent < $1.lastPathComponent }),
-      let data = try? Data(contentsOf: profile),
+    for file in files.filter({ $0.pathExtension == "json" }).sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+      summarizeProfile(file)
+    }
+    if let csv = files.first(where: { $0.lastPathComponent == "qnn_profile.csv" }),
+      let text = try? String(contentsOf: csv, encoding: .utf8)
+    {
+      let lines = text.split(separator: "\n")
+      let ops = Set(lines.dropFirst().map { String($0.split(separator: ",").first ?? "") }).filter { !$0.isEmpty }
+      log.info("diag: qnn_profile.csv \(lines.count) lines, \(ops.count) distinct first-column values")
+      if ops.count <= 300 {
+        let sorted = ops.sorted()
+        for chunk in stride(from: 0, to: sorted.count, by: 40) {
+          log.info("diag: qnn ops: \(sorted[chunk..<min(chunk + 40, sorted.count)].joined(separator: ", "))")
+        }
+      }
+    }
+  }
+
+  private func summarizeProfile(_ file: URL) {
+    guard let data = try? Data(contentsOf: file),
       let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
     else {
-      log.warning("diag: no onnxruntime profiling json in \(diagDir.path)")
+      log.warning("diag: cannot parse \(file.lastPathComponent)")
       return
     }
-    var nodeEvents = 0
+    var byProvider: [String: Int] = [:]
     var fallback: [String] = []
-    var providers: Set<String> = []
     for event in events where (event["cat"] as? String) == "Node" {
-      nodeEvents += 1
       let provider = ((event["args"] as? [String: Any])?["provider"] as? String) ?? "?"
-      providers.insert(provider)
-      if provider != "QNNExecutionProvider", let name = event["name"] as? String {
+      byProvider[provider, default: 0] += 1
+      if provider != "QNNExecutionProvider", var name = event["name"] as? String {
+        if name.hasSuffix("_kernel_time") { name = String(name.dropLast("_kernel_time".count)) }
         fallback.append(name)
       }
     }
-    log.info("diag: \(nodeEvents) node events, providers \(providers.sorted().joined(separator: ", "))")
+    let counts = byProvider.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ", ")
+    log.info("diag: \(file.lastPathComponent): node events by provider: \(counts.isEmpty ? "none" : counts)")
     if fallback.isEmpty {
-      log.info("diag: no node executed outside QNNExecutionProvider")
+      log.info("diag: \(file.lastPathComponent): no node executed outside QNNExecutionProvider")
     } else {
-      for chunk in stride(from: 0, to: fallback.count, by: 40) {
-        log.info("diag: non-QNN nodes: \(fallback[chunk..<min(chunk + 40, fallback.count)].joined(separator: ", "))")
+      let unique = Array(Set(fallback)).sorted()
+      log.info("diag: \(file.lastPathComponent): \(unique.count) distinct non-QNN nodes")
+      for chunk in stride(from: 0, to: unique.count, by: 40) {
+        log.info("diag: non-QNN nodes: \(unique[chunk..<min(chunk + 40, unique.count)].joined(separator: ", "))")
       }
     }
   }
@@ -391,6 +416,22 @@ public final class OrtBackend: EngineBackend {
         defer { engine.close() }
         try engine.run()
         return engine.providers
+      }
+      summarizeDiagnostics(in: staged.appending(path: "diag", directoryHint: .isDirectory))
+      // Diagnostic build: the EP-context sessions above only ever show
+      // their one wrapper node. Profile the prepared graph in a plain
+      // session instead, where partitioning assigns the original nodes.
+      for (session, part) in zip(sessions, prepared.parts) where session.unit == .htp {
+        let diagDir = staged.appending(path: "diag", directoryHint: .isDirectory)
+        let plan = SessionPlan(
+          model: staged.appending(path: part.file), provider: "QNN",
+          options: providerOptions(.htp, diagDir: diagDir),
+          config: ["jl.profiling_prefix": diagDir.appending(path: "ort_profile_plain").path],
+          label: "QNN(htp-diag)", usesNeuralEngine: true)
+        let engine = try OrtEngine(plans: [plan], device: deviceTag(), keepAlive: false, keepCPUWarm: false)
+        try engine.run()
+        engine.close()
+        log.info("diag: plain-session profile run done for \(session.name)")
       }
       summarizeDiagnostics(in: staged.appending(path: "diag", directoryHint: .isDirectory))
       var meta = OrtArtifact.meta(self, manifest: manifest, providers: providers, model: model, started: started)
