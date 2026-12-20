@@ -128,7 +128,8 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 13: output heads (the policy hydras) run in fp32, so the graph an
     // HTP artifact was compiled from differs from 12's (experiment F's
     // fp16-precision-off build, whose cached context must not be reused).
-    // 10: the same fp32 heads on `ane-whole`.
+    // 10: the same fp32 heads on `ane-whole`. (13 also forces phones
+    // that cached experiment F's v12 context to rebuild.)
     if usesHTP { return 13 }
     if layout == .plain { return 6 }
     if self == .aneWhole { return 10 }
