@@ -136,7 +136,9 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // graph's assignment, not the context wrapper's.
     // 17: diagnostic build, third round: the plain profile runs on a copy
     // kept aside before compileContext deletes the prepared source.
-    if usesHTP { return 17 }
+    // 18: diagnostic build, fourth round: CPU-vs-QNN intermediate
+    // comparison on an exposed-outputs copy of the prepared graph.
+    if usesHTP { return 18 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -345,8 +347,7 @@ public final class OrtBackend: EngineBackend {
     }
   }
 
-  private func summarizeProfile(_ file: URL) {
-    guard let data = try? Data(contentsOf: file),
+  private func summarizeProfile(_ file: URL) {    guard let data = try? Data(contentsOf: file),
       let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
     else {
       log.warning("diag: cannot parse \(file.lastPathComponent)")
@@ -372,6 +373,130 @@ public final class OrtBackend: EngineBackend {
       for chunk in stride(from: 0, to: unique.count, by: 40) {
         log.info("diag: non-QNN nodes: \(unique[chunk..<min(chunk + 40, unique.count)].joined(separator: ", "))")
       }
+    }
+  }
+
+  /// Diagnostic build: run the prepared graph with intermediates exposed
+  /// on the CPU and on QNN with the same synthetic frame (image inputs
+  /// pseudo-random, state zero, as at frame 0), and log per-tensor
+  /// agreement. The first tensor in topological order whose agreement
+  /// breaks is where HTP execution first diverges.
+  func compareIntermediates(model: URL, diagDir: URL) throws {
+    let cuts = [
+      // off-policy temporal attention, layers 0, 1 and 3
+      "squeeze", "layer_norm_64", "layer_norm_65", "matmul", "mul_49", "masked_fill", "softmax", "matmul_1",
+      "linear_124", "add_58", "gelu_53", "add_59",
+      "layer_norm_68", "layer_norm_69", "matmul_2", "softmax_1", "matmul_3",
+      "layer_norm_76", "layer_norm_77", "matmul_6", "mul_52", "masked_fill_3", "softmax_3", "matmul_7",
+      // trunk exit and hydras
+      "add_64", "add_65", "select_4", "layer_norm_79", "layer_norm_80", "gelu_57", "gelu_58",
+      "add_66", "add_67", "linear_141", "linear_144", "mul_53", "mul_54",
+      // state path and a point-policy control
+      "slice_11", "add_49",
+    ]
+    let exposedURL = diagDir.appending(path: "plain-exposed.onnx")
+    let exposed = try ModelDiagnostics.exposingOutputs(source: model, names: cuts, into: exposedURL)
+    defer { try? FileManager.default.removeItem(at: exposedURL) }
+    log.info("diag: exposed \(exposed.count) intermediates for CPU-vs-QNN comparison")
+
+    let cpu = try OrtSession(model: exposedURL, provider: nil, threads: HostChip.cpuThreads, label: "CPU-diag")
+    let qnn = try OrtSession(model: exposedURL, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir), label: "QNN-diag")
+
+    var buffers: [UnsafeMutableRawPointer] = []
+    defer { buffers.forEach { $0.deallocate() } }
+    func buffer(_ spec: TensorSpec) -> UnsafeMutableRawPointer {
+      let p = UnsafeMutableRawPointer.allocate(byteCount: max(1, spec.byteCount), alignment: 16)
+      p.initializeMemory(as: UInt8.self, repeating: 0, count: max(1, spec.byteCount))
+      buffers.append(p)
+      return p
+    }
+    // One synthetic frame: image inputs pseudo-random in [0, 1), the rest
+    // zero, state zero as at frame 0. Both sessions read the same inputs.
+    var rng: UInt64 = 0x9E3779B97F4A7C15
+    func nextRandom() -> Float {
+      rng = rng &* 6364136223846793005 &+ 1442695040888963407
+      return Float(rng >> 40) / Float(1 << 24)
+    }
+    var inputs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+    for spec in cpu.inputs {
+      let p = buffer(spec)
+      if spec.name.contains("img") {
+        switch spec.type {
+        case .float16:
+          let out = p.bindMemory(to: UInt16.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = Float16(nextRandom()).bitPattern }
+        case .float:
+          let out = p.bindMemory(to: Float.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = nextRandom() }
+        case .uint8:
+          let out = p.bindMemory(to: UInt8.self, capacity: spec.count)
+          for i in 0..<spec.count { out[i] = UInt8(nextRandom() * 255) }
+        default:
+          break
+        }
+      }
+      inputs.append((spec, p))
+    }
+    func run(_ session: OrtSession) throws -> [String: UnsafeMutableRawPointer] {
+      var outputs: [String: UnsafeMutableRawPointer] = [:]
+      var pairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+      for spec in session.outputs {
+        let p = buffer(spec)
+        outputs[spec.name] = p
+        pairs.append((spec, p))
+      }
+      let binding = try session.bind(inputs: inputs, outputs: pairs)
+      try binding.run()
+      return outputs
+    }
+    let cpuOut = try run(cpu)
+    let qnnOut = try run(qnn)
+
+    func floats(_ spec: TensorSpec, _ p: UnsafeMutableRawPointer) -> [Float] {
+      switch spec.type {
+      case .float:
+        return Array(UnsafeBufferPointer(start: p.bindMemory(to: Float.self, capacity: spec.count), count: spec.count))
+      case .float16:
+        let raw = UnsafeBufferPointer(start: p.bindMemory(to: UInt16.self, capacity: spec.count), count: spec.count)
+        return raw.map { bits in
+          let sign = (bits >> 15) & 1
+          let exp = Int((bits >> 10) & 0x1f)
+          let frac = Int(bits & 0x3ff)
+          let v: Float
+          switch exp {
+          case 0: v = Float(frac) * powf(2, -24)
+          case 31: v = frac == 0 ? .infinity : .nan
+          default: v = (1 + Float(frac) / 1024) * powf(2, Float(exp - 15))
+          }
+          return sign == 1 ? -v : v
+        }
+      default:
+        return []
+      }
+    }
+    var rows: [(name: String, corr: Double, relRMS: Double, gain: Double)] = []
+    for spec in cpu.outputs {
+      guard spec.type == .float || spec.type == .float16, let a = cpuOut[spec.name], let b = qnnOut[spec.name] else { continue }
+      let x = floats(spec, a)
+      let y = floats(spec, b)
+      let n = Double(x.count)
+      var mx = 0.0, my = 0.0
+      for i in x.indices { mx += Double(x[i]); my += Double(y[i]) }
+      mx /= n; my /= n
+      var sxy = 0.0, sxx = 0.0, syy = 0.0, sdd = 0.0
+      for i in x.indices {
+        let dx = Double(x[i]) - mx, dy = Double(y[i]) - my
+        sxy += dx * dy; sxx += dx * dx; syy += dy * dy
+        let d = Double(y[i]) - Double(x[i])
+        sdd += d * d
+      }
+      let corr = sxx > 0 && syy > 0 ? sxy / (sxx * syy).squareRoot() : 1
+      let relRMS = sxx > 0 ? (sdd / sxx).squareRoot() : 0
+      let gain = sxx > 0 ? sxy / sxx : 1
+      rows.append((spec.name, corr, relRMS, gain))
+    }
+    for row in rows.sorted(by: { $0.relRMS > $1.relRMS }) {
+      log.info("diag tensor \(row.name): corr \(String(format: "%.6f", row.corr)) relRMS \(String(format: "%.5f", row.relRMS)) gain \(String(format: "%.4f", row.gain))")
     }
   }
 
@@ -443,16 +568,23 @@ public final class OrtBackend: EngineBackend {
       // session instead, where partitioning assigns the original nodes.
       for (session, _) in zip(sessions, prepared.parts) where session.unit == .htp {
         guard let copy = plainCopies[session.name] else { continue }
-        let plan = SessionPlan(
-          model: copy, provider: "QNN",
-          options: providerOptions(.htp, diagDir: diagDir),
-          config: ["jl.profiling_prefix": diagDir.appending(path: "ort_profile_plain").path],
-          label: "QNN(htp-diag)", usesNeuralEngine: true)
-        let engine = try OrtEngine(plans: [plan], device: deviceTag(), keepAlive: false, keepCPUWarm: false)
-        try engine.run()
-        engine.close()
+        // Diagnostic steps never fail the build: a diag error is logged
+        // and the artifact still ships.
+        do {
+          let plan = SessionPlan(
+            model: copy, provider: "QNN",
+            options: providerOptions(.htp, diagDir: diagDir),
+            config: ["jl.profiling_prefix": diagDir.appending(path: "ort_profile_plain").path],
+            label: "QNN(htp-diag)", usesNeuralEngine: true)
+          let engine = try OrtEngine(plans: [plan], device: deviceTag(), keepAlive: false, keepCPUWarm: false)
+          try engine.run()
+          engine.close()
+          log.info("diag: plain-session profile run done for \(session.name)")
+          try compareIntermediates(model: copy, diagDir: diagDir)
+        } catch {
+          log.warning("diag: plain-session diagnostics failed for \(session.name): \(error)")
+        }
         try? FileManager.default.removeItem(at: copy)
-        log.info("diag: plain-session profile run done for \(session.name)")
       }
       summarizeDiagnostics(in: staged.appending(path: "diag", directoryHint: .isDirectory))
       var meta = OrtArtifact.meta(self, manifest: manifest, providers: providers, model: model, started: started)
