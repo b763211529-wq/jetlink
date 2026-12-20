@@ -39,7 +39,7 @@ enum Patches {
     "Gemm", "MatMul", "LayerNormalization", "Gelu", "Add", "Sub", "Mul", "Div", "Relu", "Sigmoid", "Tanh",
   ]
   /// Larger than that is the trunk itself (onnx_patch.HEAD_MAX_NODES).
-  static let headMaxNodes = 64
+  static let headMaxNodes = 512
 
   /// Where the Python's `log.warning` lines go: the cases a pass declines
   /// and leaves the graph as it was.

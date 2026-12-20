@@ -128,7 +128,7 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 11: the tuned HTP options (fp16, burst, finalization mode 3) are
     // part of what the compiled context was built with; an artifact from
     // the earlier minimal-option build must be rebuilt.
-    if usesHTP { return 11 }
+    if usesHTP { return 12 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -259,7 +259,7 @@ public final class OrtBackend: EngineBackend {
         "htp_performance_mode": keepAlive ? "burst" : "sustained_high_performance",
         // the slowest finalization and the fastest graph: it runs once, at build
         "htp_graph_finalization_optimization_mode": "3",
-        "enable_htp_fp16_precision": "1",
+        "enable_htp_fp16_precision": "0",
         // the NPU's wake between frames, in microseconds
         "rpc_control_latency": "10",
         "qnn_context_priority": "high",
