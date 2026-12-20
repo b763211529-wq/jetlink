@@ -60,7 +60,7 @@ typedef struct {
 typedef struct {
   uint32_t option;
   union {
-    bool advancedActivationFusion;
+    bool flag;
     uint64_t pad[8];
   };
 } QnnHtpGraph_CustomConfig_t;
@@ -87,11 +87,15 @@ static const QnnInterface_t *providers[] = {&wrapped};
 static QnnGraph_CreateFn_t real_create = NULL;
 static QnnContext_FreeFn_t real_context_free = NULL;
 
+#define QNN_HTP_GRAPH_CONFIG_OPTION_HIGH_PRECISION_SIGMOID 16
+#define QNN_HTP_GRAPH_CONFIG_OPTION_PRECISION_COMPENSATION 18
+#define CUSTOM_CONFIGS 3
+
 typedef struct ConfigStorage {
   struct ConfigStorage *next;
   Qnn_ContextHandle_t context;
-  QnnHtpGraph_CustomConfig_t custom;
-  QnnGraph_Config_t config;
+  QnnHtpGraph_CustomConfig_t custom[CUSTOM_CONFIGS];
+  QnnGraph_Config_t config[CUSTOM_CONFIGS];
   const QnnGraph_Config_t *all[];
 } ConfigStorage;
 
@@ -124,17 +128,25 @@ static Qnn_ErrorHandle_t graph_create(
     while (count < 128 && original[count] != NULL) ++count;
     if (count == 128) return QNN_COMMON_ERROR_INVALID_ARGUMENT;
   }
-  ConfigStorage *storage = calloc(1, sizeof(*storage) + (count + 2) * sizeof(*storage->all));
+  ConfigStorage *storage = calloc(1, sizeof(*storage) + (count + CUSTOM_CONFIGS) * sizeof(*storage->all));
   if (storage == NULL) return QNN_COMMON_ERROR_MEM_ALLOC;
   storage->context = context;
-  storage->custom.option = QNN_HTP_GRAPH_CONFIG_OPTION_ADVANCED_ACTIVATION_FUSION;
-  storage->custom.advancedActivationFusion = false;
-  storage->config.option = QNN_GRAPH_CONFIG_OPTION_CUSTOM;
-  storage->config.customConfig = &storage->custom;
+  // Fusion off for parity, as on the other Snapdragons.
+  storage->custom[0].option = QNN_HTP_GRAPH_CONFIG_OPTION_ADVANCED_ACTIVATION_FUSION;
+  storage->custom[0].flag = false;
+  // Extra fp16 accuracy for the Gen 6 (v85) lead/plan heads.
+  storage->custom[1].option = QNN_HTP_GRAPH_CONFIG_OPTION_HIGH_PRECISION_SIGMOID;
+  storage->custom[1].flag = true;
+  storage->custom[2].option = QNN_HTP_GRAPH_CONFIG_OPTION_PRECISION_COMPENSATION;
+  storage->custom[2].flag = true;
+  for (size_t i = 0; i < CUSTOM_CONFIGS; ++i) {
+    storage->config[i].option = QNN_GRAPH_CONFIG_OPTION_CUSTOM;
+    storage->config[i].customConfig = &storage->custom[i];
+  }
   for (size_t i = 0; i < count; ++i) storage->all[i] = original[i];
-  storage->all[count] = &storage->config;
+  for (size_t i = 0; i < CUSTOM_CONFIGS; ++i) storage->all[count + i] = &storage->config[i];
 
-  __android_log_print(ANDROID_LOG_INFO, "jetlink", "QNN graphCreate %s: advanced activation fusion OFF applied",
+  __android_log_print(ANDROID_LOG_INFO, "jetlink", "QNN graphCreate %s: fusion OFF, high-precision sigmoid, precision compensation",
                       name != NULL ? name : "?");
   Qnn_ErrorHandle_t status = real_create(context, name, storage->all, graph);
   if (status != QNN_SUCCESS) {

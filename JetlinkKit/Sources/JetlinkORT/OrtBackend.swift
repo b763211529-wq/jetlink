@@ -125,9 +125,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 13: the tuned HTP options are part of what the compiled context was
-    // built with; 13 is QNN 2.52 for the Gen 6 parity check.
-    if usesHTP { return 13 }
+    // 14: the tuned HTP options are part of what the compiled context was
+    // built with; 14 adds high-precision sigmoid and precision compensation
+    // to the fusion-off graph config for the Gen 6 parity check.
+    if usesHTP { return 14 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }

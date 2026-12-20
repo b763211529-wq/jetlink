@@ -13,7 +13,7 @@ junit = "4.13.2"
 onnxruntime = "1.29.0"
 # QNN runtime with the Hexagon v85 skeleton libraries (SM8950/SM8975);
 # onnxruntime 1.29 depends on 2.42, which only has up to v81.
-qnn-runtime = "2.52.0"
+qnn-runtime = "2.53.0"
 # LiteRT's C runtime, GPU accelerator, and Google Tensor NPU runtime. The same
 # release as JL_LITERT_VERSION's Android value in
 # JetlinkKit/Sources/CLiteRt/include/jl_litert.h, which names the artifacts.
