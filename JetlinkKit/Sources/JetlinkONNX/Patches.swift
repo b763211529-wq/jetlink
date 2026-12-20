@@ -31,8 +31,9 @@ enum Patches {
   static let passthroughOps: Set<String> = ["Contiguous"]
   /// A weight smaller than this stays as it is (onnx_patch.BLOB_MIN_ELEMENTS).
   static let blobMinElements: Int64 = 1024
-  /// LayerNorm(x / k) is LayerNorm(x) with epsilon scaled by k^2
-  /// (onnx_patch.LAYERNORM_PRESCALE).
+  /// LayerNorm(x / k) is LayerNorm(x) with epsilon scaled by k^2, so the
+  /// prescale divides each norm's epsilon by k^2 to stay the same function
+  /// (onnx_patch.LAYERNORM_PRESCALE, epsilon compensation Swift's alone).
   static let layerNormPrescale = 8
   /// The ops heads_in_fp32 moves to fp32 (onnx_patch.HEAD_OPS).
   static let headOps: Set<String> = [
@@ -417,7 +418,12 @@ enum Patches {
   // MARK: prescale_layernorm
 
   /// Feeds every fp16 LayerNormalization on the policy side its input times
-  /// 1/k, one Mul per distinct input, and returns how many norms.
+  /// 1/k, one Mul per distinct input, and returns how many norms. Each
+  /// prescaled norm's epsilon is divided by k^2: scaling the input by 1/k
+  /// scales the variance by 1/k^2, so without the compensation the norm
+  /// computes with an epsilon k^2 times larger and shrinks low-variance
+  /// rows toward zero. With it the rewrite is the same function in real
+  /// arithmetic, and only the fp16 square-overflow headroom changes.
   ///
   /// Python looks a norm's input type up in the file and asks the shape
   /// inferrer for one the file does not record; Swift has no inferrer, so a
@@ -451,6 +457,14 @@ enum Patches {
             new.append(Node(inputs: [x, const], outputs: ["\(x)__scaled"], name: "\(x)__prescale", opType: "Mul"))
           }
           node.inputs[0] = scaled[x]!
+          // ONNX's default epsilon is 1e-5 when the attribute is absent.
+          // k^2 is a power of two, so the division is exact in fp32.
+          let epsilon = (node.attribute("epsilon")?.f ?? 1e-5) / Float(k * k)
+          if let at = node.attributes.firstIndex(where: { $0.name == "epsilon" }) {
+            node.attributes[at] = .float("epsilon", epsilon)
+          } else {
+            node.attributes.append(.float("epsilon", epsilon))
+          }
           done += 1
         }
       }

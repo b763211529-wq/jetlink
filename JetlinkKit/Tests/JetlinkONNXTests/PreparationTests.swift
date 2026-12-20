@@ -9,7 +9,10 @@ import Testing
 /// python.json (the counts, the weight bytes, or the error Python raised),
 /// with cache keys from the prefix "fixture". The files must match byte for
 /// byte; Scripts/check_onnx_prep.py does the field-by-field comparison and
-/// runs both with onnxruntime.
+/// runs both with onnxruntime. One divergence is deliberate and Swift's
+/// alone: a prescaled norm's epsilon is divided by k^2 (see
+/// Patches.prescaleLayerNorm), where Python left it; the ane-whole fixture
+/// carries the compensated bytes.
 @Suite struct PreparationTests {
   struct PythonResult: Decodable, Sendable {
     let error: String?
@@ -128,6 +131,13 @@ import Testing
     #expect(names.firstIndex(of: "p__prescale") == names.firstIndex(of: "ln1")! - 1)
     let node = { (name: String) in g.nodes.first { $0.displayName == name }! }
     #expect(node("ln1").inputs[0] == "p__scaled" && node("ln3").inputs[0] == "p__scaled" && node("ln4").inputs[0] == "p32")
+    // The prescale divides epsilon by k^2 = 64, so the norm stays the same
+    // function; a norm that was not prescaled keeps its epsilon.
+    #expect(node("ln1").attribute("epsilon")?.f == Float(1e-5) / 64)
+    #expect(node("ln2").attribute("epsilon")?.f == Float(1e-5) / 64)
+    #expect(node("ln3").attribute("epsilon")?.f == Float(1e-5) / 64)
+    #expect(node("ln4").attribute("epsilon")?.f == Float(1e-5))
+    #expect(node("hln").attribute("epsilon")?.f == Float(1e-5))
     #expect(node("hln").inputs == ["vm__fp32", "hs__fp32", "hb__fp32"])
     #expect(node("h1mm__gemm").inputs == ["hln", "h1mm__wt__fp32", "hb1__fp32"])
     #expect(node("hsc").inputs == ["hres__fp32", "s__fp32"] && node("hsc").outputs == ["hsc__fp32"])
