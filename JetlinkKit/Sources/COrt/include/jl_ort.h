@@ -54,13 +54,20 @@ typedef struct {
 // The runtime's version string, "1.29.0", or "" when it cannot be opened.
 const char *jl_version(void);
 
+// Diagnostic builds only: onnxruntime's log lines (partition summaries,
+// QNN's assignment chatter) go to this callback instead of stderr, so the
+// app can show them beside its own log. Register before jl_env_create.
+typedef void (*jl_log_callback)(const char *message);
+void jl_set_log_callback(jl_log_callback callback);
+
 char *jl_env_create(int log_severity, jl_env **out);
 void jl_env_release(jl_env *env);
 
 // provider is "CoreML" or "QNN" with its options, or NULL for the CPU alone.
 // config holds session config entries ("ep.context_enable" and the like),
-// added after jetlink's own. threads is the intra-op pool: 1 where an
-// accelerator does the work.
+// added after jetlink's own; the diagnostic key "jl.profiling_prefix"
+// instead enables onnxruntime's per-node profiling under that file prefix.
+// threads is the intra-op pool: 1 where an accelerator does the work.
 char *jl_session_create(jl_env *env, const char *model_path, const char *provider,
                         const jl_option *options, size_t n_options,
                         const jl_option *config, size_t n_config, int threads,

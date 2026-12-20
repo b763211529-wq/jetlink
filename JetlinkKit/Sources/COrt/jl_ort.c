@@ -1,5 +1,6 @@
 #include "jl_ort.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -92,6 +93,29 @@ const char *jl_version(void) {
   return base() != NULL ? base()->GetVersionString() : "";
 }
 
+static jl_log_callback log_callback = NULL;
+
+void jl_set_log_callback(jl_log_callback callback) {
+  log_callback = callback;
+}
+
+// onnxruntime's logger: "category: message" to the app's log, when one is
+// registered; without one the runtime keeps its stderr logger.
+static void forward_log(void *param, OrtLoggingLevel severity, const char *category,
+                        const char *logid, const char *code_location, const char *message) {
+  (void)param;
+  (void)severity;
+  (void)logid;
+  (void)code_location;
+  if (log_callback == NULL) {
+    return;
+  }
+  char buffer[2048];
+  snprintf(buffer, sizeof(buffer), "%s: %s", category != NULL ? category : "ort",
+           message != NULL ? message : "");
+  log_callback(buffer);
+}
+
 void jl_free(void *p) {
   free(p);
 }
@@ -116,7 +140,9 @@ char *jl_env_create(int log_severity, jl_env **out) {
   // DisableTelemetryEvents can be called, and events logged in between were
   // still uploaded. A car has no business sending any.
   setenv("ORT_DISABLE_TELEMETRY", "1", 1);
-  char *error = take(api()->CreateEnv((OrtLoggingLevel)log_severity, "jetlink", &env->env));
+  char *error = log_callback != NULL
+                    ? take(api()->CreateEnvWithCustomLogger(forward_log, NULL, (OrtLoggingLevel)log_severity, "jetlink", &env->env))
+                    : take(api()->CreateEnv((OrtLoggingLevel)log_severity, "jetlink", &env->env));
   if (error != NULL) {
     free(env);
     return error;
@@ -143,8 +169,9 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
   TRY(api()->CreateSessionOptions(&so));
   char *error = take(api()->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
   if (error == NULL) {
-    // errors only: the CoreML partitioner is chatty
-    error = take(api()->SetSessionLogSeverityLevel(so, 3));
+    // Diagnostic build: verbose, so the partitioner and QNN say which
+    // nodes they took and which they left to the CPU.
+    error = take(api()->SetSessionLogSeverityLevel(so, 0));
   }
   // One thread each way, and none that spin between frames: the CPU's share
   // of an accelerator's session is a couple of nodes, and a pool spinning for
@@ -162,7 +189,11 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
     error = take(api()->AddSessionConfigEntry(so, "session.inter_op.allow_spinning", "0"));
   }
   for (size_t i = 0; error == NULL && i < n_config; i++) {
-    error = take(api()->AddSessionConfigEntry(so, config[i].key, config[i].value));
+    if (strcmp(config[i].key, "jl.profiling_prefix") == 0) {
+      error = take(api()->EnableProfiling(so, config[i].value));
+    } else {
+      error = take(api()->AddSessionConfigEntry(so, config[i].key, config[i].value));
+    }
   }
   if (error == NULL && provider != NULL) {
     const char **keys = calloc(n_options + 1, sizeof(char *));
@@ -201,6 +232,16 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
 void jl_session_release(jl_session *session) {
   if (session == NULL) {
     return;
+  }
+  // Flushes the profiling file when profiling was enabled; an error here
+  // (it was not) is not worth reporting on the way out.
+  OrtAllocator *allocator = NULL;
+  if (api()->GetAllocatorWithDefaultOptions(&allocator) == NULL) {
+    char *profile = NULL;
+    free(take(api()->SessionEndProfiling(session->session, allocator, &profile)));
+    if (profile != NULL) {
+      api()->AllocatorFree(allocator, profile);
+    }
   }
   api()->ReleaseSession(session->session);
   free(session);

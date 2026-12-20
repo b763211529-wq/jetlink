@@ -128,7 +128,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 11: the tuned HTP options (fp16, burst, finalization mode 3) are
     // part of what the compiled context was built with; an artifact from
     // the earlier minimal-option build must be rebuilt.
-    if usesHTP { return 11 }
+    // 15: diagnostic build (gen6-diag-qnn): same graph and options as 11,
+    // bumped only so the phone recompiles and the verbose partition and
+    // profiling logs are captured.
+    if usesHTP { return 15 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -242,14 +245,15 @@ public final class OrtBackend: EngineBackend {
     try preparer.readSpec(model: model, sha256: sha256, nbytes: nbytes, frameSkip: frameSkip)
   }
 
-  /// QNN's options for a unit, as onnxruntime 1.29 names them.
-  func providerOptions(_ unit: OrtUnit) -> [String: String] {
+  /// QNN's options for a unit, as onnxruntime 1.29 names them. `diagDir`
+  /// is where this diagnostic build leaves QNN's per-op profile.
+  func providerOptions(_ unit: OrtUnit, diagDir: URL? = nil) -> [String: String] {
     if case .htp = unit {
       // Gen 6 (v85) uses the same tuned HTP options as the other Snapdragon
       // generations: FP16 precision (HTP's native type; fp32 was far slower
       // and made the NPU crash), the no-activation-fusion wrapper for parity,
       // burst clocks between frames, and mode-3 graph finalization.
-      return [
+      var options = [
         // libQnnHtp.so with advanced activation fusion off
         // (android/qnn/htp_no_activation_fusion.c): fused, the fp16 NPU
         // failed verify_parity on six slices on an SM8650 (#18).
@@ -264,6 +268,11 @@ public final class OrtBackend: EngineBackend {
         "rpc_control_latency": "10",
         "qnn_context_priority": "high",
       ]
+      if let diagDir {
+        options["profiling_level"] = "detailed"
+        options["profiling_file_path"] = diagDir.appending(path: "qnn_profile.csv").path
+      }
+      return options
     }
     if case .qnnGPU = unit { return ["backend_type": "gpu", "qnn_context_priority": "high"] }
     return [:]
@@ -271,21 +280,64 @@ public final class OrtBackend: EngineBackend {
 
   /// A session of `unit` on `model`, with today's options: the performance
   /// mode is a setting, not part of the artifact.
-  func plan(_ unit: OrtUnit, model: URL, cache: URL?, native: Bool? = nil) -> SessionPlan {
+  func plan(_ unit: OrtUnit, model: URL, cache: URL?, native: Bool? = nil, diagDir: URL? = nil) -> SessionPlan {
     switch unit {
     case .coreML(let units): SessionPlan(model: model, computeUnits: units, cacheDirectory: cache, native: native)
-    case .htp: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(htp)", usesNeuralEngine: true)
+    case .htp:
+      SessionPlan(
+        model: model, provider: "QNN", options: providerOptions(unit, diagDir: diagDir),
+        config: diagDir.map { ["jl.profiling_prefix": $0.appending(path: "ort_profile").path] } ?? [:],
+        label: "QNN(htp)", usesNeuralEngine: true)
     case .qnnGPU: SessionPlan(model: model, provider: "QNN", options: providerOptions(unit), label: "QNN(gpu)", usesGPU: true)
     case .cpu: SessionPlan(model: model, provider: nil, threads: HostChip.cpuThreads, label: "CPU")
     }
   }
 
   private func plans(_ artifact: URL, _ manifest: [[String: Any]]) -> [SessionPlan] {
-    manifest.map { entry in
+    let diagDir = artifact.appending(path: "diag", directoryHint: .isDirectory)
+    try? FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
+    return manifest.map { entry in
       plan(
         OrtUnit(entry: entry)!, model: artifact.appending(path: entry["model"] as! String),
         cache: (entry["cache"] as? String).map { artifact.appending(path: $0, directoryHint: .isDirectory) },
-        native: entry["native"] as? Bool)
+        native: entry["native"] as? Bool, diagDir: diagDir)
+    }
+  }
+
+  /// Diagnostic build: after a run, say which nodes onnxruntime executed
+  /// outside QNN (the CPU fallback set) and where the raw profiles are.
+  /// The prove-it-runs engine's sessions flush their profiles on close.
+  func summarizeDiagnostics(in diagDir: URL) {
+    let files = (try? FileManager.default.contentsOfDirectory(at: diagDir, includingPropertiesForKeys: nil)) ?? []
+    for file in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+      let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
+      log.info("diag file \(file.path) (\(size) bytes)")
+    }
+    guard let profile = files.filter({ $0.pathExtension == "json" }).max(by: { $0.lastPathComponent < $1.lastPathComponent }),
+      let data = try? Data(contentsOf: profile),
+      let events = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    else {
+      log.warning("diag: no onnxruntime profiling json in \(diagDir.path)")
+      return
+    }
+    var nodeEvents = 0
+    var fallback: [String] = []
+    var providers: Set<String> = []
+    for event in events where (event["cat"] as? String) == "Node" {
+      nodeEvents += 1
+      let provider = ((event["args"] as? [String: Any])?["provider"] as? String) ?? "?"
+      providers.insert(provider)
+      if provider != "QNNExecutionProvider", let name = event["name"] as? String {
+        fallback.append(name)
+      }
+    }
+    log.info("diag: \(nodeEvents) node events, providers \(providers.sorted().joined(separator: ", "))")
+    if fallback.isEmpty {
+      log.info("diag: no node executed outside QNNExecutionProvider")
+    } else {
+      for chunk in stride(from: 0, to: fallback.count, by: 40) {
+        log.info("diag: non-QNN nodes: \(fallback[chunk..<min(chunk + 40, fallback.count)].joined(separator: ", "))")
+      }
     }
   }
 
@@ -340,6 +392,7 @@ public final class OrtBackend: EngineBackend {
         try engine.run()
         return engine.providers
       }
+      summarizeDiagnostics(in: staged.appending(path: "diag", directoryHint: .isDirectory))
       var meta = OrtArtifact.meta(self, manifest: manifest, providers: providers, model: model, started: started)
       meta["compile_seconds"] = pythonRound(compileSeconds, 1)
       meta["artifact_bytes"] = Files.size(of: staged)
@@ -355,13 +408,16 @@ public final class OrtBackend: EngineBackend {
     let context = staged.appending(path: "\(session)_ctx.onnx")
     report("compile", 0, "compiling \(session) for the NPU")
     try Ticker.during(interval: 2, Ticker.paced("compile", "compiling \(session) for the NPU", took: took, report: report)) {
+      let diagDir = staged.appending(path: "diag", directoryHint: .isDirectory)
+      try FileManager.default.createDirectory(at: diagDir, withIntermediateDirectories: true)
       let config = [
         "ep.context_enable": "1",
         "ep.context_file_path": context.path,
         // the context binary in a file of its own beside the model, not base64 inside it
         "ep.context_embed_mode": "0",
+        "jl.profiling_prefix": diagDir.appending(path: "ort_profile_compile").path,
       ]
-      _ = try OrtSession(model: source, provider: "QNN", options: providerOptions(.htp), config: config)
+      _ = try OrtSession(model: source, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir), config: config)
     }
     guard FileManager.default.fileExists(atPath: context.path) else {
       log.warning("onnxruntime wrote no EP context for \(session); each load will compile it again")

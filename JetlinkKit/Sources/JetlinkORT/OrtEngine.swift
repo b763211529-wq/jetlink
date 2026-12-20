@@ -9,6 +9,9 @@ public struct SessionPlan: Sendable, Equatable {
   /// provider alone.
   public let provider: String?
   public let options: [String: String]
+  /// Session config entries on top of jetlink's own ("ep.context_enable"
+  /// and the like); empty outside diagnostics.
+  public let config: [String: String]
   /// The CPU provider's intra-op pool: 1 where an accelerator does the work.
   public let threads: Int
   /// The session as the log and the hello name it: "CoreML(CPUAndGPU)",
@@ -23,12 +26,13 @@ public struct SessionPlan: Sendable, Equatable {
   public let native: Bool?
 
   public init(
-    model: URL, provider: String?, options: [String: String] = [:], threads: Int = 1, label: String,
+    model: URL, provider: String?, options: [String: String] = [:], config: [String: String] = [:], threads: Int = 1, label: String,
     usesGPU: Bool = false, usesNeuralEngine: Bool = false, native: Bool? = nil
   ) {
     self.model = model
     self.provider = provider
     self.options = options
+    self.config = config
     self.threads = threads
     self.label = label
     self.usesGPU = usesGPU
@@ -101,7 +105,7 @@ public final class OrtEngine: EngineCore, @unchecked Sendable {
       if nativeCoreML, let native = CoreMLSession.make(plan: plan) {
         chain.append(native)
       } else {
-        chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, threads: plan.threads, label: plan.label))
+        chain.append(try OrtSession(model: plan.model, provider: plan.provider, options: plan.options, config: plan.config, threads: plan.threads, label: plan.label))
       }
     }
     self.chain = chain
