@@ -125,10 +125,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// fusion (`htp`'s policy norms prescaled too). An artifact prepared under
   /// another rebuilds.
   public var prepareVersion: Int {
-    // 14: the tuned HTP options are part of what the compiled context was
-    // built with; 14 adds high-precision sigmoid and precision compensation
-    // to the fusion-off graph config for the Gen 6 parity check.
-    if usesHTP { return 14 }
+    // 15: the tuned HTP options are part of what the compiled context was
+    // built with; 15 is the graph config list with its NULL terminator fixed
+    // (high-precision sigmoid and precision compensation now actually passed).
+    if usesHTP { return 15 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }

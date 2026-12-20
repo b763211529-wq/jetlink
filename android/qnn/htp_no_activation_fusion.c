@@ -128,7 +128,7 @@ static Qnn_ErrorHandle_t graph_create(
     while (count < 128 && original[count] != NULL) ++count;
     if (count == 128) return QNN_COMMON_ERROR_INVALID_ARGUMENT;
   }
-  ConfigStorage *storage = calloc(1, sizeof(*storage) + (count + CUSTOM_CONFIGS) * sizeof(*storage->all));
+  ConfigStorage *storage = calloc(1, sizeof(*storage) + (count + CUSTOM_CONFIGS + 1) * sizeof(*storage->all));
   if (storage == NULL) return QNN_COMMON_ERROR_MEM_ALLOC;
   storage->context = context;
   // Fusion off for parity, as on the other Snapdragons.
@@ -145,6 +145,7 @@ static Qnn_ErrorHandle_t graph_create(
   }
   for (size_t i = 0; i < count; ++i) storage->all[i] = original[i];
   for (size_t i = 0; i < CUSTOM_CONFIGS; ++i) storage->all[count + i] = &storage->config[i];
+  storage->all[count + CUSTOM_CONFIGS] = NULL;
 
   __android_log_print(ANDROID_LOG_INFO, "jetlink", "QNN graphCreate %s: fusion OFF, high-precision sigmoid, precision compensation",
                       name != NULL ? name : "?");
