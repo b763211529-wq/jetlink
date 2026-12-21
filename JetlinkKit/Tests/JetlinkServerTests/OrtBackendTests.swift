@@ -41,7 +41,7 @@ struct OrtBackendTests {
     #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.htp])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
-    #expect(OrtProfile.htp.prepareVersion == 21 && OrtProfile.htpWhole.prepareVersion == 21 && OrtProfile.gpu.prepareVersion == 5)
+    #expect(OrtProfile.htp.prepareVersion == 22 && OrtProfile.htpWhole.prepareVersion == 22 && OrtProfile.gpu.prepareVersion == 5)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])

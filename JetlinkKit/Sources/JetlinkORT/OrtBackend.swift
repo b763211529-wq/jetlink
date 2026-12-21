@@ -147,7 +147,11 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // error per candidate, per-frame results are appended to a results
     // file in the external files dir, and the app can import the feeds
     // zip itself (SAF), so shell-written file ownership stops mattering.
-    if usesHTP { return 21 }
+    // 22: diagnostic build, eighth round: the v21 exposed-outputs
+    // comparison did not reproduce the drift, so the comparison now runs
+    // the shipped EP-context session itself against CPU and the VM
+    // reference, dumping per-frame outputs for exact slice analysis.
+    if usesHTP { return 22 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -391,34 +395,21 @@ public final class OrtBackend: EngineBackend {
     }
   }
 
-  /// Diagnostic build: run the prepared graph with intermediates exposed
-  /// on the CPU and on QNN with the same inputs, and log per-tensor
-  /// agreement. With captured frame feeds on the device
-  /// (/sdcard/Download/jetlink-diag) it replays real frames 0-3, shared
-  /// state first (localizes per-frame execution divergence), then
-  /// independent state (shows compounding). Without feeds it falls back
-  /// to one synthetic frame, whose divergence is diffuse and cannot
-  /// localize the real drift.
-  func compareIntermediates(model: URL, diagDir: URL) throws {
-    let cuts = [
-      // off-policy temporal attention, layers 0, 1 and 3
-      "squeeze", "layer_norm_64", "layer_norm_65", "matmul", "mul_49", "masked_fill", "softmax", "matmul_1",
-      "linear_124", "add_58", "gelu_53", "add_59",
-      "layer_norm_68", "layer_norm_69", "matmul_2", "softmax_1", "matmul_3",
-      "layer_norm_76", "layer_norm_77", "matmul_6", "mul_52", "masked_fill_3", "softmax_3", "matmul_7",
-      // trunk exit and hydras
-      "add_64", "add_65", "select_4", "layer_norm_79", "layer_norm_80", "gelu_57", "gelu_58",
-      "add_66", "add_67", "linear_141", "linear_144", "mul_53", "mul_54",
-      // state path and a point-policy control
-      "slice_11", "add_49",
-    ]
-    let exposedURL = diagDir.appending(path: "plain-exposed.onnx")
-    let exposed = try ModelDiagnostics.exposingOutputs(source: model, names: cuts, into: exposedURL)
-    defer { try? FileManager.default.removeItem(at: exposedURL) }
-    log.info("diag: exposed \(exposed.count) intermediates for CPU-vs-QNN comparison")
-
-    let cpu = try OrtSession(model: exposedURL, provider: nil, threads: HostChip.cpuThreads, label: "CPU-diag")
-    let qnn = try OrtSession(model: exposedURL, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir), label: "QNN-diag")
+  /// Diagnostic build: replay captured frames 0-3 through the shipped
+  /// EP-context session and a CPU session on the prepared graph, with no
+  /// intermediates exposed. The v21 exposed-outputs comparison did not
+  /// reproduce the link drift (outputs corr 0.999939), so either exposing
+  /// cuts changed QNN fusion enough to mask the fused-kernel error, or
+  /// the drift enters through the shipped context compilation itself.
+  /// This runs the exact shipped artifact session: if it drifts against
+  /// the CPU session and the VM reference, fusion/context compilation is
+  /// implicated; if it does not, the link's feeding path is. Per-frame
+  /// outputs are dumped as fp32 bins beside the feeds for exact slice
+  /// analysis off-device.
+  func compareShippedContext(ctxModel: URL, preparedModel: URL, diagDir: URL) throws {
+    let cpu = try OrtSession(model: preparedModel, provider: nil, threads: HostChip.cpuThreads, label: "CPU-diag")
+    let ctx = try OrtSession(model: ctxModel, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir), label: "CTX-diag")
+    log.info("diag: shipped-context comparison sessions ready")
 
     var buffers: [UnsafeMutableRawPointer] = []
     defer { buffers.forEach { $0.deallocate() } }
@@ -428,29 +419,24 @@ public final class OrtBackend: EngineBackend {
       buffers.append(p)
       return p
     }
-    // Inputs: one buffer per graph input, shared by both sessions. State
-    // inputs are fed from the CPU session's next_state outputs (shared
-    // mode) or each session's own (independent mode).
-    var inputBuffers: [String: UnsafeMutableRawPointer] = [:]
-    var inputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
-    for spec in cpu.inputs {
-      let p = buffer(spec)
-      inputBuffers[spec.name] = p
-      inputPairs.append((spec, p))
-    }
+    var cpuInputs: [String: UnsafeMutableRawPointer] = [:]
+    var cpuInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+    var ctxInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
+    var ctxStateBuffers: [String: UnsafeMutableRawPointer] = [:]
     let statePairs: [(input: TensorSpec, output: String)] = cpu.inputs.compactMap { spec in
       let next = "next_" + spec.name
       return spec.name.hasPrefix("state_") && cpu.outputs.contains { $0.name == next } ? (spec, next) : nil
     }
-    var ownStateBuffers: [String: UnsafeMutableRawPointer] = [:]
-    var ownInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
     for spec in cpu.inputs {
+      let p = buffer(spec)
+      cpuInputs[spec.name] = p
+      cpuInputPairs.append((spec, p))
       if statePairs.contains(where: { $0.input.name == spec.name }) {
-        let p = buffer(spec)
-        ownStateBuffers[spec.name] = p
-        ownInputPairs.append((spec, p))
+        let own = buffer(spec)
+        ctxStateBuffers[spec.name] = own
+        ctxInputPairs.append((spec, own))
       } else {
-        ownInputPairs.append((spec, inputBuffers[spec.name]!))
+        ctxInputPairs.append((spec, p))
       }
     }
     func outputBuffers(_ session: OrtSession) -> ([String: UnsafeMutableRawPointer], [(TensorSpec, UnsafeMutableRawPointer)]) {
@@ -464,11 +450,63 @@ public final class OrtBackend: EngineBackend {
       return (byName, pairs)
     }
     let (cpuOut, cpuOutPairs) = outputBuffers(cpu)
-    let (qnnOut, qnnOutPairs) = outputBuffers(qnn)
-    let cpuBinding = try cpu.bind(inputs: inputPairs, outputs: cpuOutPairs)
-    let qnnSharedBinding = try qnn.bind(inputs: inputPairs, outputs: qnnOutPairs)
-    let qnnOwnBinding = try qnn.bind(inputs: ownInputPairs, outputs: qnnOutPairs)
+    let (ctxOut, ctxOutPairs) = outputBuffers(ctx)
+    let cpuBinding = try cpu.bind(inputs: cpuInputPairs, outputs: cpuOutPairs)
+    let ctxBinding = try ctx.bind(inputs: ctxInputPairs, outputs: ctxOutPairs)
 
+    // Results land in diag-result.txt in the external files dir, appended
+    // and flushed per line so a killed build still leaves its evidence.
+    let externalDir: URL? = {
+      let parts = diagDir.pathComponents
+      guard let i = parts.firstIndex(of: "files"), i >= 1 else { return nil }
+      return URL(fileURLWithPath: "/sdcard/Android/data/\(parts[i - 1])/files", isDirectory: true)
+    }()
+    let resultsURL = (externalDir ?? diagDir).appending(path: "diag-result.txt")
+    func record(_ line: String) {
+      log.info(line)
+      try? FileManager.default.createDirectory(at: resultsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if !FileManager.default.fileExists(atPath: resultsURL.path) {
+        FileManager.default.createFile(atPath: resultsURL.path, contents: nil)
+      }
+      if let handle = try? FileHandle(forWritingTo: resultsURL) {
+        handle.seekToEndOfFile()
+        handle.write(Data((line + "\n").utf8))
+        try? handle.synchronize()
+        try? handle.close()
+      }
+    }
+    record("diag: build start prepareVersion \(profile.prepareVersion) \(ISO8601DateFormatter().string(from: Date()))")
+    record("diag: phase shipped-context")
+    var feedCandidates: [URL] = []
+    if let externalDir { feedCandidates.append(externalDir.appending(path: "jetlink-diag")) }
+    feedCandidates.append(URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true))
+    var feedDir: URL?
+    for candidate in feedCandidates {
+      do {
+        _ = try Data(contentsOf: candidate.appending(path: "frame0_desire.bin"))
+        record("diag: feed candidate \(candidate.path): readable")
+        feedDir = candidate
+        break
+      } catch {
+        let ns = error as NSError
+        record("diag: feed candidate \(candidate.path): FAILED \(ns.domain) \(ns.code) \(ns.localizedDescription)")
+      }
+    }
+    guard let feedDir else {
+      record("diag: no readable captured feeds; shipped-context comparison skipped")
+      return
+    }
+    record("diag: replaying captured frames 0-3 from \(feedDir.path)")
+    func fillFrame(_ frame: Int) throws {
+      for name in ["new_img", "desire", "traffic_convention", "action_t"] {
+        guard let spec = cpu.inputs.first(where: { $0.name == name }), let p = cpuInputs[name] else { continue }
+        let data = try Data(contentsOf: feedDir.appending(path: "frame\(frame)_\(name).bin"))
+        guard data.count == spec.byteCount else {
+          throw OrtError("diag feed frame\(frame)_\(name).bin is \(data.count) bytes, graph wants \(spec.byteCount)")
+        }
+        data.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: spec.byteCount) }
+      }
+    }
     func floats(_ spec: TensorSpec, _ p: UnsafeMutableRawPointer) -> [Float] {
       switch spec.type {
       case .float:
@@ -491,180 +529,68 @@ public final class OrtBackend: EngineBackend {
         return []
       }
     }
-    func compare(frame: Int, fullTable: Bool) {
-      var rows: [(name: String, corr: Double, relRMS: Double, gain: Double)] = []
-      for spec in cpu.outputs {
-        guard spec.type == .float || spec.type == .float16, let a = cpuOut[spec.name], let b = qnnOut[spec.name] else { continue }
-        let x = floats(spec, a)
-        let y = floats(spec, b)
-        let n = Double(x.count)
-        var mx = 0.0, my = 0.0
-        for i in x.indices { mx += Double(x[i]); my += Double(y[i]) }
-        mx /= n; my /= n
-        var sxy = 0.0, sxx = 0.0, syy = 0.0, sdd = 0.0
-        for i in x.indices {
-          let dx = Double(x[i]) - mx, dy = Double(y[i]) - my
-          sxy += dx * dy; sxx += dx * dx; syy += dy * dy
-          let d = Double(y[i]) - Double(x[i])
-          sdd += d * d
-        }
-        let corr = sxx > 0 && syy > 0 ? sxy / (sxx * syy).squareRoot() : 1
-        let relRMS = sxx > 0 ? (sdd / sxx).squareRoot() : 0
-        let gain = sxx > 0 ? sxy / sxx : 1
-        rows.append((spec.name, corr, relRMS, gain))
+    func stats(_ x: [Float], _ y: [Float]) -> (corr: Double, relRMS: Double, gain: Double) {
+      let n = Double(x.count)
+      var mx = 0.0, my = 0.0
+      for i in x.indices { mx += Double(x[i]); my += Double(y[i]) }
+      mx /= n; my /= n
+      var sxy = 0.0, sxx = 0.0, syy = 0.0, sdd = 0.0
+      for i in x.indices {
+        let dx = Double(x[i]) - mx, dy = Double(y[i]) - my
+        sxy += dx * dy; sxx += dx * dx; syy += dy * dy
+        let d = Double(y[i]) - Double(x[i])
+        sdd += d * d
       }
-      let sorted = rows.sorted(by: { $0.relRMS > $1.relRMS })
-      for row in fullTable ? sorted : Array(sorted.prefix(8)) {
-        record(
-          "diag f\(frame) tensor \(row.name): corr \(String(format: "%.6f", row.corr)) relRMS \(String(format: "%.5f", row.relRMS)) gain \(String(format: "%.4f", row.gain))"
-        )
-      }
-      if let out = rows.first(where: { $0.name == "outputs" }) {
-        record(
-          "diag f\(frame) outputs: corr \(String(format: "%.6f", out.corr)) relRMS \(String(format: "%.5f", out.relRMS)) gain \(String(format: "%.4f", out.gain))"
-        )
-      }
+      return (sxx > 0 && syy > 0 ? sxy / (sxx * syy).squareRoot() : 1, sxx > 0 ? (sdd / sxx).squareRoot() : 0, sxx > 0 ? sxy / sxx : 1)
     }
+    func fmt(_ s: (corr: Double, relRMS: Double, gain: Double)) -> String {
+      "corr \(String(format: "%.6f", s.corr)) relRMS \(String(format: "%.5f", s.relRMS)) gain \(String(format: "%.4f", s.gain))"
+    }
+    guard let outSpec = cpu.outputs.first(where: { $0.name == "outputs" }) else { return }
+    // Slice ranges in the 18580-wide outputs vector, from the capture
+    // spec; diagnostic only.
+    let slices: [(String, Range<Int>)] = [
+      ("plan", 917..<1907), ("lead", 1907..<2051), ("action", 2062..<2066), ("desire_state", 2054..<2062), ("lead_prob", 2051..<2054),
+    ]
     func advanceState(from outputs: [String: UnsafeMutableRawPointer], into targets: [String: UnsafeMutableRawPointer]) {
       for pair in statePairs {
         guard let src = outputs[pair.output], let dst = targets[pair.input.name] else { continue }
         dst.copyMemory(from: src, byteCount: pair.input.byteCount)
       }
     }
-    func zeroState(_ targets: [String: UnsafeMutableRawPointer]) {
-      for pair in statePairs {
-        targets[pair.input.name]?.initializeMemory(as: UInt8.self, repeating: 0, count: pair.input.byteCount)
-      }
-    }
-
-    // Real captured frames when the user pushed them (frame<k>_<input>.bin,
-    // made by make_diag_feeds.py); otherwise one synthetic frame, which
-    // cannot reproduce the real drift. The app has no storage permission,
-    // so the feeds live in its external files dir (readable without one);
-    // /sdcard/Download is only a fallback candidate. Readability is
-    // probed with an actual read: fileExists passes where reads are
-    // denied, and files written by the shell can be unreadable to the
-    // app's uid despite sitting in its own directory.
-    let externalDir: URL? = {
-      let parts = diagDir.pathComponents
-      guard let i = parts.firstIndex(of: "files"), i >= 1 else { return nil }
-      return URL(fileURLWithPath: "/sdcard/Android/data/\(parts[i - 1])/files", isDirectory: true)
-    }()
-    // Per-frame results also land in a file the user can pull, appended
-    // and flushed as they are produced: the in-app log ring is flooded
-    // by ORT info lines and keeps only the last hundred or so.
-    let resultsURL = (externalDir ?? diagDir).appending(path: "diag-result.txt")
-    func record(_ line: String) {
-      log.info(line)
-      try? FileManager.default.createDirectory(at: resultsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-      if !FileManager.default.fileExists(atPath: resultsURL.path) {
-        FileManager.default.createFile(atPath: resultsURL.path, contents: nil)
-      }
-      if let handle = try? FileHandle(forWritingTo: resultsURL) {
-        handle.seekToEndOfFile()
-        handle.write(Data((line + "\n").utf8))
-        try? handle.synchronize()
-        try? handle.close()
-      }
-    }
-    record("diag: build start prepareVersion \(profile.prepareVersion) \(ISO8601DateFormatter().string(from: Date()))")
-    record("diag: results file \(resultsURL.path)")
-    var feedCandidates: [URL] = []
-    if let externalDir { feedCandidates.append(externalDir.appending(path: "jetlink-diag")) }
-    feedCandidates.append(URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true))
-    var feedDir: URL?
-    for candidate in feedCandidates {
-      let probe = candidate.appending(path: "frame0_desire.bin")
-      do {
-        _ = try Data(contentsOf: probe)
-        record("diag: feed candidate \(candidate.path): readable")
-        feedDir = candidate
-        break
-      } catch {
-        let ns = error as NSError
-        let attrs = try? FileManager.default.attributesOfItem(atPath: probe.path)
-        let perms = (attrs?[.posixPermissions] as? NSNumber).map { String(format: "%o", $0.intValue) } ?? "?"
-        let owner = attrs?[.ownerAccountName] as? String ?? "?"
-        record("diag: feed candidate \(candidate.path): FAILED \(ns.domain) \(ns.code) \(ns.localizedDescription); perms \(perms) owner \(owner)")
-      }
-    }
-    let haveFeeds = feedDir != nil
-    if let feedDir {
-      record("diag: replaying captured frames 0-3 from \(feedDir.path)")
-      func fillFrame(_ frame: Int) throws {
-        for name in ["new_img", "desire", "traffic_convention", "action_t"] {
-          guard let spec = cpu.inputs.first(where: { $0.name == name }), let p = inputBuffers[name] else { continue }
-          let data = try Data(contentsOf: feedDir.appending(path: "frame\(frame)_\(name).bin"))
-          guard data.count == spec.byteCount else {
-            throw OrtError("diag feed frame\(frame)_\(name).bin is \(data.count) bytes, graph wants \(spec.byteCount)")
-          }
-          data.withUnsafeBytes { p.copyMemory(from: $0.baseAddress!, byteCount: spec.byteCount) }
-        }
-      }
-      func checkReference(_ frame: Int) {
-        guard let spec = cpu.outputs.first(where: { $0.name == "outputs" }), let p = cpuOut["outputs"],
-          let data = try? Data(contentsOf: feedDir.appending(path: "frame\(frame)_ref_outputs.bin")), data.count == spec.byteCount
-        else { return }
-        let mine = floats(spec, p)
-        let ref = data.withUnsafeBytes {
-          Array(UnsafeBufferPointer(start: $0.baseAddress!.bindMemory(to: Float.self, capacity: spec.count), count: spec.count))
-        }
-        var maxDiff = 0.0
-        for i in mine.indices { maxDiff = max(maxDiff, abs(Double(mine[i]) - Double(ref[i]))) }
-        record("diag f\(frame) cpu-vs-reference outputs max abs diff \(String(format: "%.6f", maxDiff))")
-      }
-      // Shared-state replay: both sessions read the CPU session's state,
-      // so per-frame execution divergence localizes without compounding.
-      record("diag: phase shared-state")
-      zeroState(inputBuffers)
-      for frame in 0..<4 {
-        try fillFrame(frame)
-        try cpuBinding.run()
-        try qnnSharedBinding.run()
-        checkReference(frame)
-        compare(frame: frame, fullTable: frame == 0)
-        advanceState(from: cpuOut, into: inputBuffers)
-      }
-      // Independent-state replay: each session feeds its own state back,
-      // as the link does; only the outputs line is logged per frame.
-      record("diag: phase independent-state")
-      zeroState(inputBuffers)
-      zeroState(ownStateBuffers)
-      for frame in 0..<4 {
-        try fillFrame(frame)
-        try cpuBinding.run()
-        try qnnOwnBinding.run()
-        compare(frame: frame, fullTable: false)
-        advanceState(from: cpuOut, into: inputBuffers)
-        advanceState(from: qnnOut, into: ownStateBuffers)
-      }
-    } else {
-      record("diag: phase synthetic")
-      record("diag: no readable captured feeds; synthetic frame only (cannot reproduce the real drift)")
-      var rng: UInt64 = 0x9E3779B97F4A7C15
-      func nextRandom() -> Float {
-        rng = rng &* 6364136223846793005 &+ 1442695040888963407
-        return Float(rng >> 40) / Float(1 << 24)
-      }
-      for spec in cpu.inputs where spec.name.contains("img") {
-        guard let p = inputBuffers[spec.name] else { continue }
-        switch spec.type {
-        case .float16:
-          let out = p.bindMemory(to: UInt16.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = Float16(nextRandom()).bitPattern }
-        case .float:
-          let out = p.bindMemory(to: Float.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = nextRandom() }
-        case .uint8:
-          let out = p.bindMemory(to: UInt8.self, capacity: spec.count)
-          for i in 0..<spec.count { out[i] = UInt8(nextRandom() * 255) }
-        default:
-          break
-        }
-      }
+    for frame in 0..<4 {
+      try fillFrame(frame)
       try cpuBinding.run()
-      try qnnSharedBinding.run()
-      compare(frame: 0, fullTable: true)
+      try ctxBinding.run()
+      let cpuVals = floats(outSpec, cpuOut["outputs"]!)
+      let ctxVals = floats(outSpec, ctxOut["outputs"]!)
+      record("diag f\(frame) ctx-vs-cpu outputs: \(fmt(stats(cpuVals, ctxVals)))")
+      if let refData = try? Data(contentsOf: feedDir.appending(path: "frame\(frame)_ref_outputs.bin")), refData.count == outSpec.byteCount {
+        let ref = refData.withUnsafeBytes {
+          Array(UnsafeBufferPointer(start: $0.baseAddress!.bindMemory(to: Float.self, capacity: outSpec.count), count: outSpec.count))
+        }
+        record("diag f\(frame) cpu-vs-ref outputs: \(fmt(stats(ref, cpuVals)))")
+        record("diag f\(frame) ctx-vs-ref outputs: \(fmt(stats(ref, ctxVals)))")
+        for (name, range) in slices {
+          let r = Array(ref[range]), c = Array(cpuVals[range]), x = Array(ctxVals[range])
+          record("diag f\(frame) slice \(name): cpu \(fmt(stats(r, c))) ctx \(fmt(stats(r, x)))")
+        }
+        var worst = 0
+        var worstDiff = 0.0
+        for i in ref.indices {
+          let d = abs(Double(ctxVals[i]) - Double(ref[i]))
+          if d > worstDiff { worstDiff = d; worst = i }
+        }
+        record("diag f\(frame) ctx-vs-ref max abs diff \(String(format: "%.4f", worstDiff)) at index \(worst)")
+      }
+      for (tag, vals) in [("cpu", cpuVals), ("ctx", ctxVals)] {
+        let url = feedDir.appending(path: "\(tag)_outputs_f\(frame).bin")
+        let data = vals.withUnsafeBufferPointer { Data(buffer: $0) }
+        try? data.write(to: url)
+        record("diag f\(frame) dumped \(url.path) (\(data.count) bytes)")
+      }
+      advanceState(from: cpuOut, into: cpuInputs)
+      advanceState(from: ctxOut, into: ctxStateBuffers)
     }
   }
 
@@ -700,6 +626,7 @@ public final class OrtBackend: EngineBackend {
         plainCopies[session.name] = copy
       }
       var manifest: [[String: Any]] = []
+      var ctxModels: [String: URL] = [:]
       for (session, part) in zip(sessions, prepared.parts) {
         let entry = session.unit.entry(model: part.file, session: session.name)
         switch session.unit {
@@ -709,6 +636,7 @@ public final class OrtBackend: EngineBackend {
           manifest.append(entry)
         case .htp:
           let ctxFile = try compileContext(session.name, file: part.file, in: staged, took: took, report: report)
+          ctxModels[session.name] = staged.appending(path: ctxFile)
           manifest.append(entry.merging(["model": ctxFile]) { $1 })
           // Diagnostic build: the context graph's nodes are the shipped
           // fallback set (EPContext fused nodes plus whatever stayed out).
@@ -759,7 +687,9 @@ public final class OrtBackend: EngineBackend {
           try engine.run()
           engine.close()
           log.info("diag: plain-session profile run done for \(session.name)")
-          try compareIntermediates(model: copy, diagDir: diagDir)
+          if let ctxModel = ctxModels[session.name] {
+            try compareShippedContext(ctxModel: ctxModel, preparedModel: copy, diagDir: diagDir)
+          }
         } catch {
           log.warning("diag: plain-session diagnostics failed for \(session.name): \(error)")
         }
