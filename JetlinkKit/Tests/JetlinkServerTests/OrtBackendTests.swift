@@ -303,3 +303,5 @@ struct OrtBackendTests {
     }
   #endif
 }
+
+// CI retrigger: libjetlink.so job failed with curl exit 22 (download 429).
