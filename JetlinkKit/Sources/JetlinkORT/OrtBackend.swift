@@ -156,7 +156,13 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // the same context run through OrtEngine's looped-state bindings fed
     // from raw warped bytes (the shipped execution path), and a context
     // compiled from a six-cut exposed graph (fusion bisection).
-    if usesHTP { return 23 }
+    // 24: diagnostic build, tenth round: all three v23 phases matched
+    // the CPU session, but the parity failure is a pooled-column effect
+    // over 16 frames (plan mu[1] gain 0.851) that 4 frames and slice
+    // stats cannot see. The shipped-context comparison now runs all 16
+    // capture frames, accumulates the two failing columns, and makes
+    // its dumps world-readable for shell retrieval.
+    if usesHTP { return 24 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -479,6 +485,9 @@ public final class OrtBackend: EngineBackend {
         try? handle.synchronize()
         try? handle.close()
       }
+      // The shell user cannot read app-owned 660 files; make the diag
+      // outputs world-readable so they can be pulled without root.
+      try? FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: resultsURL.path)
     }
     record("diag: build start prepareVersion \(profile.prepareVersion) \(ISO8601DateFormatter().string(from: Date()))")
     record("diag: phase shipped-context")
@@ -501,7 +510,7 @@ public final class OrtBackend: EngineBackend {
       record("diag: no readable captured feeds; shipped-context comparison skipped")
       return
     }
-    record("diag: replaying captured frames 0-3 from \(feedDir.path)")
+    record("diag: replaying captured frames 0-15 from \(feedDir.path)")
     func fillFrame(_ frame: Int, into inputs: [String: UnsafeMutableRawPointer]) throws {
       for name in ["new_img", "desire", "traffic_convention", "action_t"] {
         guard let spec = cpu.inputs.first(where: { $0.name == name }), let p = inputs[name] else { continue }
@@ -565,7 +574,18 @@ public final class OrtBackend: EngineBackend {
     }
     var cpuByFrame: [[Float]] = []
     var refByFrame: [[Float]?] = []
-    for frame in 0..<4 {
+    // The parity failure lives in two pooled columns (plan mu[1] gain
+    // 0.851, lead mu[2] corr 0.996 over 16 frames), invisible to
+    // per-frame slice stats. Accumulate those columns across all 16
+    // frames and log the cumulative gain/corr as it develops.
+    let columns: [(String, [Int])] = [
+      ("plan mu[1]", (0..<33).map { 918 + 15 * $0 }),
+      ("lead mu[2]", (0..<18).map { 1909 + 4 * $0 }),
+    ]
+    var colRef: [String: [Float]] = [:]
+    var colCpu: [String: [Float]] = [:]
+    var colCtx: [String: [Float]] = [:]
+    for frame in 0..<16 {
       try fillFrame(frame, into: cpuInputs)
       try cpuBinding.run()
       try ctxBinding.run()
@@ -592,156 +612,24 @@ public final class OrtBackend: EngineBackend {
           if d > worstDiff { worstDiff = d; worst = i }
         }
         record("diag f\(frame) ctx-vs-ref max abs diff \(String(format: "%.4f", worstDiff)) at index \(worst)")
+        for (name, idx) in columns {
+          colRef[name, default: []] += idx.map { ref[$0] }
+          colCpu[name, default: []] += idx.map { cpuVals[$0] }
+          colCtx[name, default: []] += idx.map { ctxVals[$0] }
+          record("diag f\(frame) cum \(name): cpu \(fmt(stats(colRef[name]!, colCpu[name]!))) ctx \(fmt(stats(colRef[name]!, colCtx[name]!)))")
+        }
       }
       for (tag, vals) in [("cpu", cpuVals), ("ctx", ctxVals)] {
         let url = feedDir.appending(path: "\(tag)_outputs_f\(frame).bin")
         let data = vals.withUnsafeBufferPointer { Data(buffer: $0) }
         try? data.write(to: url)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: url.path)
         record("diag f\(frame) dumped \(url.path) (\(data.count) bytes)")
       }
       advanceState(from: cpuOut, into: cpuInputs)
       advanceState(from: ctxOut, into: ctxStateBuffers)
     }
 
-    // Phase 2: the shipped execution path. The same context model runs
-    // through OrtEngine with looped state (the parity double-buffer
-    // bindings the server uses), staged from the raw warped bytes with
-    // the u8-to-f16 conversion the link performs. If this drifts where
-    // the direct binding above did not, the engine's state loop or the
-    // staging conversion is implicated; the warped sums let the VM
-    // verify the staged bytes against the capture exactly.
-    do {
-      record("diag: phase engine-path")
-      let plan = SessionPlan(
-        model: ctxModel, provider: "QNN", options: providerOptions(.htp),
-        label: "QNN(htp)-engine-diag", usesNeuralEngine: true)
-      let engine = try OrtEngine(plans: [plan], device: "diag", keepAlive: false, keepCPUWarm: false)
-      defer { engine.close() }
-      try engine.loopState(statePairs.map { ($0.input.name, $0.output) })
-      guard let imgTarget = engine.hostInput("new_img") else { throw OrtError("diag: engine has no new_img input") }
-      for frame in 0..<4 {
-        if let warped = try? Data(contentsOf: feedDir.appending(path: "frame\(frame)_warped_u8.bin")) {
-          var s1: UInt64 = 0
-          var s2: UInt64 = 0
-          warped.withUnsafeBytes { raw in
-            let words = warped.count / 8
-            for i in 0..<words {
-              let w = UInt64(littleEndian: raw.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self))
-              s1 &+= w
-              s2 &+= UInt64(i + 1) &* w
-            }
-            let dest = imgTarget.bindMemory(to: UInt16.self, capacity: warped.count)
-            for i in 0..<warped.count {
-              dest[i] = Float16(Float(raw[i])).bitPattern
-            }
-          }
-          record("diag f\(frame) warped sums \(s1) \(s2)")
-        } else {
-          record("diag f\(frame) no warped_u8 bin; staging the f16 bin instead")
-          let data = try Data(contentsOf: feedDir.appending(path: "frame\(frame)_new_img.bin"))
-          data.withUnsafeBytes { imgTarget.copyMemory(from: $0.baseAddress!, byteCount: data.count) }
-        }
-        for name in ["desire", "traffic_convention", "action_t"] {
-          guard let target = engine.hostInput(name) else { continue }
-          let data = try Data(contentsOf: feedDir.appending(path: "frame\(frame)_\(name).bin"))
-          data.withUnsafeBytes { target.copyMemory(from: $0.baseAddress!, byteCount: data.count) }
-        }
-        try engine.run()
-        guard let out = engine.output("outputs") else { throw OrtError("diag: engine has no outputs") }
-        let vals = floats(outSpec, UnsafeMutableRawPointer(mutating: out))
-        record("diag f\(frame) engine-vs-cpu outputs: \(fmt(stats(cpuByFrame[frame], vals)))")
-        if let ref = refByFrame[frame] {
-          record("diag f\(frame) engine-vs-ref outputs: \(fmt(stats(ref, vals)))")
-          for (name, range) in slices {
-            record("diag f\(frame) slice \(name): engine \(fmt(stats(Array(ref[range]), Array(vals[range]))))")
-          }
-        }
-        let url = feedDir.appending(path: "engine_outputs_f\(frame).bin")
-        let data = vals.withUnsafeBufferPointer { Data(buffer: $0) }
-        try? data.write(to: url)
-        record("diag f\(frame) dumped \(url.path) (\(data.count) bytes)")
-      }
-    } catch {
-      record("diag: engine-path phase failed: \(error)")
-    }
-
-    // Phase 3: fusion bisection. A context compiled from a graph with
-    // six mid outputs exposed compiles as separate fused segments
-    // between the cuts. Compared cut by cut against CPU on the same
-    // exposed graph (shared CPU state), the first cut that drifts
-    // bounds the segment whose fused kernel carries the error; if no
-    // cut drifts while the shipped context does, the error needs
-    // fusion across one of these boundaries.
-    do {
-      record("diag: phase exposed-context")
-      let cuts = ["add_49", "matmul_6", "softmax_3", "add_65", "layer_norm_79", "gelu_58"]
-      let exposedURL = diagDir.appending(path: "exposed-cuts.onnx")
-      let exposed = try ModelDiagnostics.exposingOutputs(source: preparedModel, names: cuts, into: exposedURL)
-      record("diag: exposed cuts \(exposed.joined(separator: ", "))")
-      let exposedCtxURL = diagDir.appending(path: "exposed_ctx.onnx")
-      _ = try OrtSession(
-        model: exposedURL, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir),
-        config: ["ep.context_enable": "1", "ep.context_file_path": exposedCtxURL.path, "ep.context_embed_mode": "0"])
-      if let nodes = try? ModelDiagnostics.nodeSummary(source: exposedCtxURL) {
-        let fused = nodes.filter { $0.hasPrefix("EPContext") }
-        record("diag: exposed context: \(nodes.count) nodes, \(fused.count) EPContext, \(nodes.count - fused.count) outside")
-      }
-      let cpuX = try OrtSession(model: exposedURL, provider: nil, threads: HostChip.cpuThreads, label: "CPU-exposed-diag")
-      let ctxX = try OrtSession(model: exposedCtxURL, provider: "QNN", options: providerOptions(.htp, diagDir: diagDir), label: "CTX-exposed-diag")
-      var cpuXInputs: [String: UnsafeMutableRawPointer] = [:]
-      var cpuXInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
-      var ctxXInputPairs: [(TensorSpec, UnsafeMutableRawPointer)] = []
-      var ctxXStateBuffers: [String: UnsafeMutableRawPointer] = [:]
-      for spec in cpuX.inputs {
-        let p = buffer(spec)
-        cpuXInputs[spec.name] = p
-        cpuXInputPairs.append((spec, p))
-        if statePairs.contains(where: { $0.input.name == spec.name }) {
-          let own = buffer(spec)
-          ctxXStateBuffers[spec.name] = own
-          ctxXInputPairs.append((spec, own))
-        } else {
-          ctxXInputPairs.append((spec, p))
-        }
-      }
-      let (cpuXOut, cpuXOutPairs) = outputBuffers(cpuX)
-      let (ctxXOut, ctxXOutPairs) = outputBuffers(ctxX)
-      let cpuXBinding = try cpuX.bind(inputs: cpuXInputPairs, outputs: cpuXOutPairs)
-      let ctxXBinding = try ctxX.bind(inputs: ctxXInputPairs, outputs: ctxXOutPairs)
-      let cutSpecs = exposed.compactMap { name in cpuX.outputs.first { $0.name == name } }
-      for frame in 0..<4 {
-        try fillFrame(frame, into: cpuXInputs)
-        try cpuXBinding.run()
-        try ctxXBinding.run()
-        let cpuVals = floats(outSpec, cpuXOut["outputs"]!)
-        let ctxVals = floats(outSpec, ctxXOut["outputs"]!)
-        record("diag f\(frame) exposedctx-vs-cpu outputs: \(fmt(stats(cpuVals, ctxVals)))")
-        var worstCut = ""
-        var worstRMS = -1.0
-        for spec in cutSpecs {
-          guard let cp = cpuXOut[spec.name], let xp = ctxXOut[spec.name] else { continue }
-          let s = stats(floats(spec, cp), floats(spec, xp))
-          if frame == 0 {
-            record("diag f0 cut \(spec.name): \(fmt(s))")
-          }
-          if s.relRMS > worstRMS {
-            worstRMS = s.relRMS
-            worstCut = spec.name
-          }
-        }
-        if frame > 0 {
-          record("diag f\(frame) worst cut \(worstCut) relRMS \(String(format: "%.5f", worstRMS))")
-        }
-        let url = feedDir.appending(path: "exposedctx_outputs_f\(frame).bin")
-        let data = ctxVals.withUnsafeBufferPointer { Data(buffer: $0) }
-        try? data.write(to: url)
-        record("diag f\(frame) dumped \(url.path) (\(data.count) bytes)")
-        advanceState(from: cpuXOut, into: cpuXInputs)
-        advanceState(from: cpuXOut, into: ctxXStateBuffers)
-      }
-    } catch {
-      record("diag: exposed-context phase failed: \(error)")
-    }
   }
 
   // MARK: build
