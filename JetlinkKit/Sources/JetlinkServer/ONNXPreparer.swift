@@ -35,7 +35,7 @@ public protocol ModelPreparer: Sendable {
   /// bytes when one is given.
   func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, decomposePolicyNorms: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel
 }
 
@@ -59,16 +59,19 @@ public struct ONNXPreparer: ModelPreparer {
 
   public func prepare(
     model: URL, into directory: URL, layout: CoreMLPreparation.Layout, policyOnNeuralEngine: Bool,
-    prescaleLayerNorm: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
+    prescaleLayerNorm: Bool, decomposePolicyNorms: Bool, visionWeightLimit: Int64?, cacheKey: @escaping (String) -> String
   ) throws -> PreparedModel {
     let report = try CoreMLPreparation.prepare(
       source: model, into: directory, layout: layout, policyOnNeuralEngine: policyOnNeuralEngine,
-      prescaleLayerNorm: prescaleLayerNorm, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
+      prescaleLayerNorm: prescaleLayerNorm, decomposePolicyNorms: decomposePolicyNorms, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey)
     var summary =
       "stripped \(report.stripped) tinygrad op(s), \(report.retypedImages ? "images retyped to fp16" : "inputs left as declared"), "
       + "\(report.gathers) negative Gather index(es) normalized, \(report.gemms) MatMul+Add rewritten as Gemm(transB=1), \(report.tiles) Expand(s) as Tile"
     if report.norms > 0 {
       summary += "; \(report.norms) policy LayerNormalization(s) prescaled for fp16"
+    }
+    if report.decomposed > 0 {
+      summary += "; \(report.decomposed) policy LayerNormalization/Softmax node(s) decomposed into primitives for the NPU"
     }
     if layout == .aneWhole {
       summary += "; \(report.heads) vision head node(s) in fp32 for the whole Neural Engine"

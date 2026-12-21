@@ -39,9 +39,11 @@ struct OrtBackendTests {
     // The policy's Neural Engine rewrites, and the rebuild they force, are for the profiles that run it there.
     #expect(OrtProfile.allCases.filter(\.policyOnNeuralEngine) == [.aneBoth, .aneWhole])
     #expect(OrtProfile.allCases.filter(\.prescaleLayerNorm) == [.htp])
+    // The policy norm decomposition, and the rebuild it forces, are htp-whole's alone.
+    #expect(OrtProfile.allCases.filter(\.decomposePolicyNorms) == [.htpWhole])
     #expect(OrtProfile.aneBoth.prepareVersion == 9 && OrtProfile.aneWhole.prepareVersion == 9)
     #expect(OrtProfile.ane.prepareVersion == 5 && OrtProfile.coreml.prepareVersion == 5)
-    #expect(OrtProfile.htp.prepareVersion == 11 && OrtProfile.htpWhole.prepareVersion == 11 && OrtProfile.gpu.prepareVersion == 5)
+    #expect(OrtProfile.htp.prepareVersion == 11 && OrtProfile.htpWhole.prepareVersion == 25 && OrtProfile.gpu.prepareVersion == 5)
     // The trunk is cut for the Neural Engine on iPhone and iPad only, and only where it runs there.
     #if os(iOS)
       #expect(OrtProfile.allCases.filter { $0.visionWeightLimit != nil } == [.ane, .aneBoth])

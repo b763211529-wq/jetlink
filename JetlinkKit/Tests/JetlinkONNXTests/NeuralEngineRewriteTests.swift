@@ -386,3 +386,91 @@ import Testing
     #expect(g.nodes[0].attribute("to")?.i == Int64(Self.f16))
   }
 }
+
+/// The policy norm decomposition for the NPU (Patches.decomposePolicyNormsAndSoftmax),
+/// held to the graph it should leave and to the nodes it must leave alone.
+@Suite struct PolicyNormDecompositionTests {
+  static let f16 = DataType.float16
+
+  /// A vision norm on the image trunk, a policy norm and softmax on a state
+  /// input, joined at the output. All [1, 4] fp16.
+  static func graph() -> Graph {
+    var b = OnnxGraphBuilder(opset: 20)
+    b.input("new_img", f16, [1, 4])
+    b.input("state_q", f16, [1, 4])
+    b.fp16("vw", [4], [1, 1, 1, 1])
+    b.fp16("vb", [4], [0, 0, 0, 0])
+    b.fp16("pw", [4], [2, 2, 2, 2])
+    b.fp16("pb", [4], [0.5, 0.5, 0.5, 0.5])
+    b.node("Relu", ["new_img"], ["v"])
+    b.node("LayerNormalization", ["v", "vw", "vb"], ["vn"], [.float("epsilon", 1e-5), .int("axis", -1)])
+    b.node("LayerNormalization", ["state_q", "pw", "pb"], ["pn"], [.float("epsilon", 6.25e-7), .int("axis", -1)])
+    b.node("Softmax", ["pn"], ["p"], [.int("axis", -1)])
+    b.node("Add", ["p", "vn"], ["y"])
+    b.output("y", f16, [1, 4])
+    return b.graph
+  }
+
+  @Test func policyNormAndSoftmaxBecomePrimitives() throws {
+    var g = Self.graph()
+    #expect(try Patches.decomposePolicyNormsAndSoftmax(&g, opset: 20) == 2)
+    // The vision norm stays fused; the policy norm and softmax are primitives
+    // ending at the names the fused nodes wrote.
+    #expect(
+      g.nodes.map(\.op) == [
+        "Relu", "LayerNormalization",
+        "ReduceMean", "Sub", "Mul", "ReduceMean", "Add", "Sqrt", "Div", "Mul", "Add",
+        "ReduceMax", "Sub", "Exp", "ReduceSum", "Div",
+        "Add",
+      ])
+    #expect(g.nodes[10].outputs == ["pn"])
+    #expect(g.nodes[10].inputs[1] == "pb")
+    #expect(g.nodes[15].outputs == ["p"])
+    #expect(g.nodes[16].outputs == ["y"])
+    // Opset 20 reductions take the axes as an input.
+    #expect(g.nodes[2].inputs == ["state_q", "__decomp_axes_last"])
+    #expect(g.nodes[2].attribute("keepdims")?.i == 1)
+    // The epsilon is the norm's own, in the input's type.
+    let eps = try #require(g.initializers.first { $0.key.hasPrefix("__decomp_eps16_") })
+    #expect(eps.elementType == Self.f16)
+    #expect(try NeuralEngineRewriteTests.values(eps) == [Float16(6.25e-7)].map(Float.init))
+  }
+
+  @Test func anOlderOpsetTakesAxesAsAnAttribute() throws {
+    var g = Self.graph()
+    #expect(try Patches.decomposePolicyNormsAndSoftmax(&g, opset: 17) == 2)
+    #expect(g.nodes[2].inputs == ["state_q"])
+    #expect(g.nodes[2].attribute("axes")?.ints == [-1])
+  }
+
+  @Test func whatCannotDecomposeStaysFused() throws {
+    var b = OnnxGraphBuilder(opset: 20)
+    b.input("new_img", Self.f16, [1, 4])
+    b.input("state_q", Self.f16, [1, 4])
+    b.fp16("w", [4], [1, 1, 1, 1])
+    b.fp16("bias", [4], [0, 0, 0, 0])
+    // A norm whose Mean output is read, and a softmax over axis 0.
+    b.node("LayerNormalization", ["state_q", "w", "bias"], ["pn", "mean"], [.float("epsilon", 1e-5), .int("axis", -1)])
+    b.node("Softmax", ["pn"], ["p"], [.int("axis", 0)])
+    b.node("Add", ["p", "mean"], ["y"])
+    b.output("y", Self.f16, [1, 4])
+    var g = b.graph
+    #expect(try Patches.decomposePolicyNormsAndSoftmax(&g, opset: 20) == 0)
+    #expect(g.nodes.map(\.op) == ["LayerNormalization", "Softmax", "Add"])
+  }
+
+  @Test func decompositionIsOnlyWhenAsked() throws {
+    var b = OnnxGraphBuilder(opset: 20)
+    b.graph = Self.graph()
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let source = directory.appendingPathComponent("source.onnx")
+    try Data(b.bytes).write(to: source)
+    for (on, decomposed) in [(false, 0), (true, 2)] {
+      let report = try CoreMLPreparation.prepare(
+        source: source, into: directory.appendingPathComponent("\(on)"), layout: .whole, decomposePolicyNorms: on, cacheKey: { $0 })
+      #expect(report.decomposed == decomposed)
+    }
+  }
+}

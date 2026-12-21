@@ -106,6 +106,9 @@ public enum CoreMLPreparation {
     public let norms: Int
     /// Vision head nodes moved to fp32; 0 unless the layout is `.aneWhole`.
     public let heads: Int
+    /// Policy LayerNormalizations and Softmaxes decomposed into primitives
+    /// for the NPU; 0 unless asked.
+    public let decomposed: Int
     /// Attention-mask Wheres rewritten as Add; 0 unless the policy runs on the Neural Engine.
     public let masks: Int
     /// Four-axis MatMuls folded to three axes; 0 unless the policy runs on the Neural Engine.
@@ -148,6 +151,7 @@ public enum CoreMLPreparation {
     images: Images = .fp16,
     policyOnNeuralEngine: Bool = false,
     prescaleLayerNorm: Bool = false,
+    decomposePolicyNorms: Bool = false,
     visionWeightLimit: Int64? = nil,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)? = nil
@@ -156,7 +160,8 @@ public enum CoreMLPreparation {
     return try data.withUnsafeBytes { buf in
       try prepare(
         Source(bytes: buf), into: directory, layout: layout, images: images, policyOnNeuralEngine: policyOnNeuralEngine,
-        prescaleLayerNorm: prescaleLayerNorm, visionWeightLimit: visionWeightLimit, cacheKey: cacheKey, progress: progress)
+        prescaleLayerNorm: prescaleLayerNorm, decomposePolicyNorms: decomposePolicyNorms, visionWeightLimit: visionWeightLimit,
+        cacheKey: cacheKey, progress: progress)
     }
   }
 
@@ -165,6 +170,7 @@ public enum CoreMLPreparation {
     images: Images,
     policyOnNeuralEngine: Bool,
     prescaleLayerNorm: Bool,
+    decomposePolicyNorms: Bool,
     visionWeightLimit: Int64?,
     cacheKey: (String) -> String,
     progress: ((Double) -> Void)?
@@ -195,6 +201,11 @@ public enum CoreMLPreparation {
     }
     if layout == .aneWhole {
       heads = try Patches.headsInFP32(&g, src)
+    }
+    var decomposed = 0
+    if decomposePolicyNorms {
+      let opset = model.opsets.first { $0.domain.isEmpty || $0.domain == "ai.onnx" }?.version ?? 13
+      decomposed = try Patches.decomposePolicyNormsAndSoftmax(&g, opset: opset)
     }
     var masks = 0
     var folds = 0
@@ -234,7 +245,7 @@ public enum CoreMLPreparation {
     let reported = try write(parts, src, into: directory, progress: progress)
     return Report(
       stripped: stripped, retypedImages: retyped, gathers: gathers, gemms: gemms, tiles: tiles,
-      norms: norms, heads: heads, masks: masks, folds: folds, slices: slices, sources: sources, halved: halved, parts: reported)
+      norms: norms, heads: heads, decomposed: decomposed, masks: masks, folds: folds, slices: slices, sources: sources, halved: halved, parts: reported)
   }
 
   /// Encodes each part and streams it to `<name>.onnx` in `directory`; on a

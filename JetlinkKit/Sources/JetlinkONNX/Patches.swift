@@ -651,6 +651,162 @@ enum Patches {
     return Tensor(name: name, dims: weight.dims, dataType: DataType.float, raw: .widened(Widen(elements: elements, count: count)))
   }
 
+  // MARK: policy norm decomposition (HTP)
+
+  /// The policy's LayerNormalizations and Softmaxes written as primitives:
+  /// a norm as ReduceMean/Sub/Mul/ReduceMean/Add/Sqrt/Div and its scale and
+  /// bias, a softmax as ReduceMax/Sub/Exp/ReduceSum/Div. Returns how many
+  /// nodes were decomposed.
+  ///
+  /// The math is the node's own (its epsilon, on the input as prepared,
+  /// prescale included); what changes is the kernels the compiler may pick.
+  /// On the Hexagon NPU the fused LayerNorm and Softmax kernels -- and the
+  /// attention pattern built around the softmax -- are the remaining suspect
+  /// for the n16 policy drift (plan mu[1] shrinking to a 0.85 gain from
+  /// frame 0 on SM8975, with every fp16-rounding model of those kernels
+  /// excluded on the desktop and the vision trunk passing). Primitives give
+  /// the NPU no fused norm or attention pattern to select. The vision
+  /// trunk's norms stay fused: its slices pass parity, and the drift chain
+  /// is policy-side.
+  ///
+  /// Only last-axis norms and softmaxes with a single output decompose; a
+  /// norm whose Mean or InvStdDev outputs are read, or an axis the file does
+  /// not record as last, stays as it is.
+  static func decomposePolicyNormsAndSoftmax(_ g: inout Graph, opset: Int64) throws -> Int {
+    let mask = try Split.visionMask(g)
+    let types = staticTypes(g)
+    let dims = staticDims(g)
+    let initializers = lastIndexByName(g.initializers)
+    var taken = Set(g.initializers.map(\.key))
+    taken.formUnion(g.inputs.map(\.key))
+    taken.formUnion(g.outputs.map(\.key))
+    taken.formUnion(g.valueInfo.map(\.key))
+    for node in g.nodes {
+      taken.formUnion(node.inputs)
+      taken.formUnion(node.outputs)
+    }
+    func fresh(_ base: String) -> String {
+      var name = base
+      var k = 0
+      while taken.contains(name) {
+        k += 1
+        name = "\(base)_\(k)"
+      }
+      taken.insert(name)
+      return name
+    }
+    let axes = "__decomp_axes_last"
+    if initializers[axes] == nil {
+      g.initializers.append(int64Tensor([-1], axes))
+      taken.insert(axes)
+    }
+    var epsNames: [String: String] = [:]
+    func epsConst(_ eps: Float, _ type: Int32) -> String {
+      let key = "\(eps.bitPattern)/\(type)"
+      if let name = epsNames[key] { return name }
+      let name: String
+      let raw: [UInt8]
+      if type == DataType.float16 {
+        let bits = Float16(eps).bitPattern
+        name = "__decomp_eps16_\(String(bits, radix: 16))"
+        raw = [UInt8(truncatingIfNeeded: bits), UInt8(truncatingIfNeeded: bits >> 8)]
+      } else {
+        name = "__decomp_eps32_\(String(eps.bitPattern, radix: 16))"
+        raw = withUnsafeBytes(of: eps.bitPattern.littleEndian) { Array($0) }
+      }
+      if !taken.contains(name) {
+        g.initializers.append(Tensor(name: name, dims: [], dataType: type, raw: .owned(raw)))
+        taken.insert(name)
+      }
+      epsNames[key] = name
+      return name
+    }
+    func reduce(_ op: String, _ x: String, _ out: String, _ name: String) -> Node {
+      if opset >= 18 {
+        return Node(
+          inputs: [x, axes], outputs: [out], name: name, opType: op,
+          attributes: [.int("keepdims", 1), .int("noop_with_empty_axes", 0)])
+      }
+      return Node(
+        inputs: [x], outputs: [out], name: name, opType: op,
+        attributes: [.ints("axes", [-1]), .int("keepdims", 1)])
+    }
+    func lastAxis(_ node: Node) -> Bool {
+      let axis = node.attribute("axis")?.i ?? -1
+      if axis == -1 { return true }
+      guard let x = node.inputs.first, let shape = dims[x], !shape.isEmpty else { return false }
+      return axis == Int64(shape.count - 1)
+    }
+    var new: [Node] = []
+    new.reserveCapacity(g.nodes.count + 600)
+    var done = 0
+    for (i, node) in g.nodes.enumerated() {
+      guard !mask[i], node.domainName.isEmpty, node.outputs.count == 1, let out = node.outputs.first,
+        let x = node.inputs.first, !x.isEmpty, lastAxis(node)
+      else {
+        new.append(node)
+        continue
+      }
+      let base = node.displayName.isEmpty ? out : node.displayName
+      if node.op == "LayerNormalization" {
+        let scale = node.inputs.count > 1 ? node.inputs[1] : ""
+        let bias = node.inputs.count > 2 ? node.inputs[2] : ""
+        let eps = node.attribute("epsilon")?.f ?? 1e-5
+        // A prescaled input carries no value info; the norm's output and
+        // its scale share the input's type.
+        let type = types[x] ?? types[out] ?? scaleType(scale, initializers, g) ?? DataType.float
+        let mean = fresh("\(out)__d_mean")
+        let centered = fresh("\(out)__d_centered")
+        let sq = fresh("\(out)__d_sq")
+        let variance = fresh("\(out)__d_var")
+        let vareps = fresh("\(out)__d_vareps")
+        let sd = fresh("\(out)__d_sd")
+        let norm = fresh("\(out)__d_norm")
+        new.append(reduce("ReduceMean", x, mean, "\(base)__d_mean"))
+        new.append(Node(inputs: [x, mean], outputs: [centered], name: "\(base)__d_sub", opType: "Sub"))
+        new.append(Node(inputs: [centered, centered], outputs: [sq], name: "\(base)__d_sq", opType: "Mul"))
+        new.append(reduce("ReduceMean", sq, variance, "\(base)__d_var"))
+        new.append(Node(inputs: [variance, epsConst(eps, type)], outputs: [vareps], name: "\(base)__d_addeps", opType: "Add"))
+        new.append(Node(inputs: [vareps], outputs: [sd], name: "\(base)__d_sqrt", opType: "Sqrt"))
+        new.append(Node(inputs: [centered, sd], outputs: [norm], name: "\(base)__d_div", opType: "Div"))
+        var cur = norm
+        if !scale.isEmpty {
+          let scaled = fresh("\(out)__d_scaled")
+          new.append(Node(inputs: [cur, scale], outputs: [scaled], name: "\(base)__d_scale", opType: "Mul"))
+          cur = scaled
+        }
+        if !bias.isEmpty {
+          new.append(Node(inputs: [cur, bias], outputs: [out], name: "\(base)__d_bias", opType: "Add"))
+        } else {
+          new.append(Node(inputs: [cur], outputs: [out], name: "\(base)__d_out", opType: "Identity"))
+        }
+        done += 1
+      } else if node.op == "Softmax" {
+        let mx = fresh("\(out)__d_max")
+        let shifted = fresh("\(out)__d_shifted")
+        let ex = fresh("\(out)__d_exp")
+        let sum = fresh("\(out)__d_sum")
+        new.append(reduce("ReduceMax", x, mx, "\(base)__d_max"))
+        new.append(Node(inputs: [x, mx], outputs: [shifted], name: "\(base)__d_sub", opType: "Sub"))
+        new.append(Node(inputs: [shifted], outputs: [ex], name: "\(base)__d_exp", opType: "Exp"))
+        new.append(reduce("ReduceSum", ex, sum, "\(base)__d_sum"))
+        new.append(Node(inputs: [ex, sum], outputs: [out], name: "\(base)__d_div", opType: "Div"))
+        done += 1
+      } else {
+        new.append(node)
+      }
+    }
+    if done > 0 {
+      g.nodes = new
+    }
+    return done
+  }
+
+  private static func scaleType(_ scale: String, _ initializers: [String: Int], _ g: Graph) -> Int32? {
+    guard !scale.isEmpty, let i = initializers[scale] else { return nil }
+    return g.initializers[i].elementType
+  }
+
   // MARK: Neural Engine policy rewrites
 
   /// The most runs of consecutive indices `constantGathersAsSlices` writes a

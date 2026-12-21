@@ -99,6 +99,13 @@ public enum OrtProfile: String, CaseIterable, Sendable {
   /// the GPU.
   var prescaleLayerNorm: Bool { self == .htp }
 
+  /// Whether the policy's LayerNormalizations and Softmaxes are decomposed
+  /// into primitives before the NPU compiles them: `htp-whole` alone, whose
+  /// fused norm and attention kernels drift on SM8975 (the n16 plan/lead
+  /// parity failure). The split `htp` profile runs its policy on the GPU,
+  /// which takes the fused ops as they are.
+  var decomposePolicyNorms: Bool { self == .htpWhole }
+
   /// The most weight bytes one piece of the vision trunk may hold, where the
   /// trunk runs on the Neural Engine of an iPhone or iPad: Apple documents
   /// that the Neural Engine there needs models of under 1 GB of weights
@@ -128,6 +135,10 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // 11: the tuned HTP options (fp16, burst, finalization mode 3) are
     // part of what the compiled context was built with; an artifact from
     // the earlier minimal-option build must be rebuilt.
+    // 25: htp-whole decomposes the policy's norms and softmaxes into
+    // primitives (the fused-kernel parity fix); its artifacts rebuild.
+    // (12-24 were the SM8975 diagnostic rounds on their own branch.)
+    if self == .htpWhole { return 25 }
     if usesHTP { return 11 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
@@ -299,7 +310,7 @@ public final class OrtBackend: EngineBackend {
       report("patch", 0, profile.usesCoreML ? "preparing the model for CoreML" : "preparing the model")
       let prepared = try preparer.prepare(
         model: model, into: staged, layout: profile.layout, policyOnNeuralEngine: profile.policyOnNeuralEngine,
-        prescaleLayerNorm: profile.prescaleLayerNorm, visionWeightLimit: profile.visionWeightLimit
+        prescaleLayerNorm: profile.prescaleLayerNorm, decomposePolicyNorms: profile.decomposePolicyNorms, visionWeightLimit: profile.visionWeightLimit
       ) {
         CoreMLPreparation.cacheKey(stem: artifact.deletingPathExtension().lastPathComponent, part: $0)
       }
