@@ -143,7 +143,11 @@ public enum OrtProfile: String, CaseIterable, Sendable {
     // context's node list is logged.
     // 20: diagnostic build, sixth round: feeds are read from the app's
     // external files dir (no storage permission for /sdcard/Download).
-    if usesHTP { return 20 }
+    // 21: diagnostic build, seventh round: feed probing logs the real
+    // error per candidate, per-frame results are appended to a results
+    // file in the external files dir, and the app can import the feeds
+    // zip itself (SAF), so shell-written file ownership stops mattering.
+    if usesHTP { return 21 }
     if layout == .plain { return 6 }
     return policyOnNeuralEngine ? 9 : 5
   }
@@ -511,12 +515,12 @@ public final class OrtBackend: EngineBackend {
       }
       let sorted = rows.sorted(by: { $0.relRMS > $1.relRMS })
       for row in fullTable ? sorted : Array(sorted.prefix(8)) {
-        log.info(
+        record(
           "diag f\(frame) tensor \(row.name): corr \(String(format: "%.6f", row.corr)) relRMS \(String(format: "%.5f", row.relRMS)) gain \(String(format: "%.4f", row.gain))"
         )
       }
       if let out = rows.first(where: { $0.name == "outputs" }) {
-        log.info(
+        record(
           "diag f\(frame) outputs: corr \(String(format: "%.6f", out.corr)) relRMS \(String(format: "%.5f", out.relRMS)) gain \(String(format: "%.4f", out.gain))"
         )
       }
@@ -538,19 +542,55 @@ public final class OrtBackend: EngineBackend {
     // cannot reproduce the real drift. The app has no storage permission,
     // so the feeds live in its external files dir (readable without one);
     // /sdcard/Download is only a fallback candidate. Readability is
-    // probed with an actual read: fileExists passes where reads are denied.
-    let feedDir: URL = {
-      var candidates: [URL] = []
+    // probed with an actual read: fileExists passes where reads are
+    // denied, and files written by the shell can be unreadable to the
+    // app's uid despite sitting in its own directory.
+    let externalDir: URL? = {
       let parts = diagDir.pathComponents
-      if let i = parts.firstIndex(of: "files"), i >= 1 {
-        candidates.append(URL(fileURLWithPath: "/sdcard/Android/data/\(parts[i - 1])/files/jetlink-diag", isDirectory: true))
-      }
-      candidates.append(URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true))
-      return candidates.first { (try? Data(contentsOf: $0.appending(path: "frame0_desire.bin"))) != nil } ?? candidates[0]
+      guard let i = parts.firstIndex(of: "files"), i >= 1 else { return nil }
+      return URL(fileURLWithPath: "/sdcard/Android/data/\(parts[i - 1])/files", isDirectory: true)
     }()
-    let haveFeeds = (try? Data(contentsOf: feedDir.appending(path: "frame0_new_img.bin"))) != nil
-    if haveFeeds {
-      log.info("diag: replaying captured frames 0-3 from \(feedDir.path)")
+    // Per-frame results also land in a file the user can pull, appended
+    // and flushed as they are produced: the in-app log ring is flooded
+    // by ORT info lines and keeps only the last hundred or so.
+    let resultsURL = (externalDir ?? diagDir).appending(path: "diag-result.txt")
+    func record(_ line: String) {
+      log.info(line)
+      try? FileManager.default.createDirectory(at: resultsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+      if !FileManager.default.fileExists(atPath: resultsURL.path) {
+        FileManager.default.createFile(atPath: resultsURL.path, contents: nil)
+      }
+      if let handle = try? FileHandle(forWritingTo: resultsURL) {
+        handle.seekToEndOfFile()
+        handle.write(Data((line + "\n").utf8))
+        try? handle.synchronize()
+        try? handle.close()
+      }
+    }
+    record("diag: build start prepareVersion \(profile.prepareVersion) \(ISO8601DateFormatter().string(from: Date()))")
+    record("diag: results file \(resultsURL.path)")
+    var feedCandidates: [URL] = []
+    if let externalDir { feedCandidates.append(externalDir.appending(path: "jetlink-diag")) }
+    feedCandidates.append(URL(fileURLWithPath: "/sdcard/Download/jetlink-diag", isDirectory: true))
+    var feedDir: URL?
+    for candidate in feedCandidates {
+      let probe = candidate.appending(path: "frame0_desire.bin")
+      do {
+        _ = try Data(contentsOf: probe)
+        record("diag: feed candidate \(candidate.path): readable")
+        feedDir = candidate
+        break
+      } catch {
+        let ns = error as NSError
+        let attrs = try? FileManager.default.attributesOfItem(atPath: probe.path)
+        let perms = (attrs?[.posixPermissions] as? NSNumber).map { String(format: "%o", $0.intValue) } ?? "?"
+        let owner = attrs?[.ownerAccountName] as? String ?? "?"
+        record("diag: feed candidate \(candidate.path): FAILED \(ns.domain) \(ns.code) \(ns.localizedDescription); perms \(perms) owner \(owner)")
+      }
+    }
+    let haveFeeds = feedDir != nil
+    if let feedDir {
+      record("diag: replaying captured frames 0-3 from \(feedDir.path)")
       func fillFrame(_ frame: Int) throws {
         for name in ["new_img", "desire", "traffic_convention", "action_t"] {
           guard let spec = cpu.inputs.first(where: { $0.name == name }), let p = inputBuffers[name] else { continue }
@@ -571,10 +611,11 @@ public final class OrtBackend: EngineBackend {
         }
         var maxDiff = 0.0
         for i in mine.indices { maxDiff = max(maxDiff, abs(Double(mine[i]) - Double(ref[i]))) }
-        log.info("diag f\(frame) cpu-vs-reference outputs max abs diff \(String(format: "%.6f", maxDiff))")
+        record("diag f\(frame) cpu-vs-reference outputs max abs diff \(String(format: "%.6f", maxDiff))")
       }
       // Shared-state replay: both sessions read the CPU session's state,
       // so per-frame execution divergence localizes without compounding.
+      record("diag: phase shared-state")
       zeroState(inputBuffers)
       for frame in 0..<4 {
         try fillFrame(frame)
@@ -586,6 +627,7 @@ public final class OrtBackend: EngineBackend {
       }
       // Independent-state replay: each session feeds its own state back,
       // as the link does; only the outputs line is logged per frame.
+      record("diag: phase independent-state")
       zeroState(inputBuffers)
       zeroState(ownStateBuffers)
       for frame in 0..<4 {
@@ -597,7 +639,8 @@ public final class OrtBackend: EngineBackend {
         advanceState(from: qnnOut, into: ownStateBuffers)
       }
     } else {
-      log.warning("diag: no captured feeds in \(feedDir.path); synthetic frame only (cannot reproduce the real drift)")
+      record("diag: phase synthetic")
+      record("diag: no readable captured feeds; synthetic frame only (cannot reproduce the real drift)")
       var rng: UInt64 = 0x9E3779B97F4A7C15
       func nextRandom() -> Float {
         rng = rng &* 6364136223846793005 &+ 1442695040888963407

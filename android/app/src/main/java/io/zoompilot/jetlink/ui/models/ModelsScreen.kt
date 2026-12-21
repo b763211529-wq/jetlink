@@ -1,5 +1,7 @@
 package io.zoompilot.jetlink.ui.models
 
+import android.content.Context
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -67,7 +70,11 @@ import io.zoompilot.jetlink.ui.components.ProgressRing
 import io.zoompilot.jetlink.ui.components.ReadableWidth
 import io.zoompilot.jetlink.ui.components.RowDivider
 import io.zoompilot.jetlink.ui.components.Tag
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.zip.ZipInputStream
 
 /**
  * Use Model, in one step: the server downloads the model when it is not on
@@ -78,6 +85,32 @@ suspend fun useModel(graph: AppGraph, row: ModelRow): Reply? {
     val sha = row.sha256
     val ref = row.ref
     return if (sha != null) graph.server.use(sha) else if (ref != null) graph.server.download(ref, null) else null
+}
+
+/**
+ * Diagnostic build: unzip captured parity frame feeds (frame<k>_*.bin)
+ * into the app's external files dir, written by the app process itself
+ * so the files are readable without any storage permission. Shell-written
+ * files in the same directory can belong to another uid and be denied.
+ */
+private fun importDiagFeeds(context: Context, uri: Uri): String {
+    val dir = File(context.getExternalFilesDir(null), "jetlink-diag").apply { mkdirs() }
+    var count = 0
+    val input = context.contentResolver.openInputStream(uri) ?: return "无法打开所选文件"
+    input.use {
+        ZipInputStream(it).use { zip ->
+            var entry = zip.nextEntry
+            while (entry != null) {
+                val name = File(entry.name).name
+                if (!entry.isDirectory && name.startsWith("frame") && name.endsWith(".bin")) {
+                    File(dir, name).outputStream().use { out -> zip.copyTo(out) }
+                    count++
+                }
+                entry = zip.nextEntry
+            }
+        }
+    }
+    return "已导入 $count 个 feeds 文件到 ${dir.absolutePath}"
 }
 
 /** What a row's buttons do, handed down from the screen. */
@@ -119,6 +152,20 @@ fun ModelsScreen(graph: AppGraph) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run { graph.server.importModel(uri) }
     }
+    val context = LocalContext.current
+    var notice by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    val feedsPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            graph.scope.launch {
+                notice = try {
+                    withContext(Dispatchers.IO) { importDiagFeeds(context, uri) }
+                } catch (e: Exception) {
+                    "导入失败：${e.message}"
+                }
+            }
+        }
+    }
     val refresh = {
         refreshing = true
         run {
@@ -147,6 +194,20 @@ fun ModelsScreen(graph: AppGraph) {
                     IconButton(onClick = refresh) { Icon(Icons.Filled.Refresh, contentDescription = "刷新") }
                     IconButton(onClick = { picker.launch(arrayOf("*/*")) }) {
                         Icon(Icons.Filled.Add, contentDescription = "添加模型文件")
+                    }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            Icon(Icons.Filled.MoreVert, contentDescription = "更多")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("导入诊断 feeds") },
+                                onClick = {
+                                    menuOpen = false
+                                    feedsPicker.launch(arrayOf("application/zip", "*/*"))
+                                },
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -199,6 +260,14 @@ fun ModelsScreen(graph: AppGraph) {
             title = { Text("无法完成") },
             text = { Text(Format.sentence(message)) },
             confirmButton = { TextButton(onClick = { error = null }) { Text("确定") } },
+        )
+    }
+    notice?.let { message ->
+        AlertDialog(
+            onDismissRequest = { notice = null },
+            title = { Text("诊断 feeds") },
+            text = { Text(message) },
+            confirmButton = { TextButton(onClick = { notice = null }) { Text("确定") } },
         )
     }
 }

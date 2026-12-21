@@ -35,13 +35,14 @@ final class OrtEnvironment: @unchecked Sendable {
 
   private init() throws {
     var env: OpaquePointer?
-    // Diagnostic build: info level, and the runtime's lines land in the
-    // app log beside jetlink's own, so a partition report is one screenshot.
+    // Diagnostic build: warning level. Info flooded the app log ring
+    // (only the last ~116 lines survived) and the partition question it
+    // answered is settled; profiler files are written regardless.
     jl_set_log_callback { message in
       guard let message else { return }
       Log.write(.info, "ort", String(cString: message))
     }
-    try OrtError.check(jl_env_create(1, &env))
+    try OrtError.check(jl_env_create(2, &env))
     guard let env else { throw OrtError("onnxruntime returned no environment") }
     pointer = env
   }

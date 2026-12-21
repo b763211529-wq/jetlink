@@ -169,9 +169,9 @@ char *jl_session_create(jl_env *env, const char *model_path, const char *provide
   TRY(api()->CreateSessionOptions(&so));
   char *error = take(api()->SetSessionGraphOptimizationLevel(so, ORT_ENABLE_ALL));
   if (error == NULL) {
-    // Diagnostic build: info, so the partitioner's summary line survives
-    // without the verbose flood that gets log lines dropped.
-    error = take(api()->SetSessionLogSeverityLevel(so, 1));
+    // Diagnostic build: warning, so ORT info lines stop flooding the
+    // app log ring; the diag results file carries what matters.
+    error = take(api()->SetSessionLogSeverityLevel(so, 2));
   }
   // One thread each way, and none that spin between frames: the CPU's share
   // of an accelerator's session is a couple of nodes, and a pool spinning for
