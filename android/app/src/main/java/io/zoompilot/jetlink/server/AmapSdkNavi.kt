@@ -257,7 +257,7 @@ object AmapSdkNavi {
         override fun onCalculateRouteSuccess(ids: IntArray) {
             val amapNavi = navi ?: return
             val paths = amapNavi.naviPaths
-            val options = ids.mapNotNull { id ->
+            val options = ids.toList().mapNotNull { id ->
                 val path = paths[id] ?: return@mapNotNull null
                 RouteOption(id, path.allLength, path.allTime, path.labels ?: "")
             }
