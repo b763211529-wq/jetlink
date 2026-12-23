@@ -170,10 +170,12 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         FormSection("显示", footer = { FormFooter("屏幕关闭后 Jetlink 仍继续提供服务。") }) {
             SwitchRow("保持屏幕常亮", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
         }
-        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；填目的地经纬度后用 OSRM 规划路线，喂入 navigation 输入并在地图上叠加路线。关闭、无定位或无目的地时对应输入为零，与之前一致。") }) {
+        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；填目的地经纬度后用 OSRM 规划路线，喂入 navigation 输入并在地图上叠加路线。无路线时两输入为零，与训练分布一致；关闭或无定位时也为零。") }) {
             SwitchRow("喂入 nav_map", values.navMap, { on -> actions.update { it.copy(navMap = on) } })
             RowDivider()
             DestinationRow(values, actions)
+            RowDivider()
+            SwitchRow("无路线也喂道路图（对比）", values.navMapWithoutRoute, { on -> actions.update { it.copy(navMapWithoutRoute = on) } })
         }
         info.snapshot.disk?.let { disk ->
             FormSection("存储") {

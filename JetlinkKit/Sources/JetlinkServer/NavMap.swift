@@ -12,13 +12,16 @@ import Foundation
 /// Roads arrive from the platform layer (Android: GPS + OpenStreetMap road
 /// geometry fetched online) as polylines of (latitude, longitude). A map
 /// older than `maxAge`, or none at all, stages zeros: the old behaviour,
-/// and the fallback whenever location or network is missing. The 47-wide
-/// `navigation` vector stays zero-filled; its layout is not known.
+/// and the fallback whenever location or network is missing. The
+/// reference gates its rendered map at 0.5 s because it renders
+/// continuously; this renders per location fix (1 Hz), so `maxAge`
+/// matches the 2 s turn-by-turn gate instead of flickering between
+/// fixes. The 47-wide `navigation` vector is NavigationInput.
 public enum NavMap {
   public static let size = 256
   public static let egoY = 192
   /// A rendered map is fed for this long after the fix it was drawn from.
-  public static let maxAge: TimeInterval = 15
+  public static let maxAge: TimeInterval = 2
 
   private static let lock = NSLock()
   // Guarded by lock; written from the platform layer, read per frame.
@@ -80,10 +83,11 @@ public enum NavMap {
       return (Double(size) / 2 + right, Double(egoY) - forward)
     }
 
-    func stamp(_ x: Double, _ y: Double, _ value: UInt8) {
-      // 3 px wide, as the desktop validation rendered.
-      for dy in -1...1 {
-        for dx in -1...1 {
+    func stamp(_ x: Double, _ y: Double, _ value: UInt8, radius: Int = 1) {
+      // Roads 3 px wide, as the desktop validation rendered; the route
+      // overlay 5 px, as the reference renderer draws it.
+      for dy in -radius...radius {
+        for dx in -radius...radius {
           let px = Int(x.rounded()) + dx
           let py = Int(y.rounded()) + dy
           if px >= 0, px < size, py >= 0, py < size {
@@ -93,20 +97,20 @@ public enum NavMap {
       }
     }
 
-    func draw(_ line: [(Double, Double)], _ value: UInt8) {
+    func draw(_ line: [(Double, Double)], _ value: UInt8, radius: Int = 1) {
       let points = line.map(project)
       for (a, b) in zip(points, points.dropFirst()) {
         let steps = max(1, Int(max(abs(b.0 - a.0), abs(b.1 - a.1)).rounded()))
         for step in 0...steps {
           let t = Double(step) / Double(steps)
-          stamp(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, value)
+          stamp(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, value, radius: radius)
         }
       }
     }
 
     for road in roads { draw(road, 255) }
     // The planned route over the roads, grey as the reference draws it.
-    if route.count > 1 { draw(route, 128) }
+    if route.count > 1 { draw(route, 128, radius: 2) }
 
     // The ego arrow, as the reference renderer draws it.
     for y in (egoY - 10)...(egoY + 8) {

@@ -59,6 +59,8 @@ struct NavigationInputTests {
     #expect(index("fork", "left") == 24)
     #expect(index("roundabout", nil) == 26)
     #expect(index("exit roundabout", nil) == 27)
+    #expect(index("on ramp", "slight right") == 18)
+    #expect(index("fork", "slight left") == 24)
     #expect(index("depart", nil) == nil)
     #expect(index("arrive", "right") == nil)
   }
@@ -78,6 +80,90 @@ struct NavigationInputTests {
     NavigationInput.setEnabled(true)
     NavigationInput.clear()
     #expect(NavigationInput.current(at: now) == nil)
+  }
+
+  @Test("Every reachable command lands in the reference's reachable set")
+  func reachableSet() {
+    // The reference valhalla_type can only produce these indices above
+    // the >6 filter; depart/arrive map to 1...6 and are filtered,
+    // merge/notification/unknown map to nothing.
+    let reachable: Set<Int> = [8, 9, 10, 11, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 27]
+    let types = ["depart", "arrive", "turn", "continue", "new name", "end of road",
+      "on ramp", "off ramp", "fork", "roundabout", "rotary", "roundabout turn",
+      "exit roundabout", "exit rotary", "merge", "notification", "bogus"]
+    let modifiers: [String?] = [nil, "straight", "slight right", "right", "sharp right",
+      "uturn", "sharp left", "left", "slight left"]
+    var seen: Set<Int> = []
+    for type in types {
+      for modifier in modifiers {
+        if let index = NavigationInput.vector(maneuvers: [maneuver(type, modifier, 100)], traveled: 0)
+          .firstIndex(of: 1) {
+          #expect(reachable.contains(index))
+          seen.insert(index)
+        }
+      }
+    }
+    #expect(seen == reachable)
+  }
+
+  @Test("Continue is selected, arrive and depart never are")
+  func continueNotSkipped() {
+    // A continue 100 m ahead wins over a turn 500 m ahead, exactly as
+    // the reference: command 8 passes the >6 filter.
+    let vector = NavigationInput.vector(
+      maneuvers: [maneuver("continue", "straight", 100), maneuver("turn", "left", 500)],
+      traveled: 0)
+    #expect(vector[8] == 1)
+    #expect(vector[46] == 1)
+    // Depart/arrive are skipped even when they are the only manoeuvre
+    // in range, and do not block a later qualifying one.
+    let afterArrive = NavigationInput.vector(
+      maneuvers: [maneuver("arrive", "right", 100), maneuver("turn", "right", 200)],
+      traveled: 0)
+    #expect(afterArrive[10] == 1)
+    #expect(afterArrive[46] == 2)
+  }
+
+  @Test("Distance boundaries match the reference exactly")
+  func boundaries() {
+    // 3000 m is included, just over is skipped, 0 is included.
+    #expect(NavigationInput.vector(maneuvers: [maneuver("turn", "right", 3000)], traveled: 0)[46] == 30)
+    #expect(NavigationInput.vector(maneuvers: [maneuver("turn", "right", 3000.01)], traveled: 0)
+      .allSatisfy { $0 == 0 })
+    let atManeuver = NavigationInput.vector(maneuvers: [maneuver("turn", "right", 500)], traveled: 500)
+    #expect(atManeuver[10] == 1)
+    #expect(atManeuver[46] == 0)
+    // Just passed: the next manoeuvre takes over.
+    let passed = NavigationInput.vector(
+      maneuvers: [maneuver("turn", "right", 500), maneuver("turn", "left", 900)],
+      traveled: 501)
+    #expect(passed[15] == 1)
+    #expect(abs(passed[46] - 3.99) < 0.001)
+    // Non-finite distances never qualify.
+    #expect(NavigationInput.vector(maneuvers: [maneuver("turn", "right", .nan)], traveled: 0)
+      .allSatisfy { $0 == 0 })
+    #expect(NavigationInput.vector(maneuvers: [maneuver("turn", "right", 100)], traveled: .nan)
+      .allSatisfy { $0 == 0 })
+  }
+
+  @Test("Roundabout exit ignores side, uturn is the left command")
+  func roundaboutAndUturn() {
+    func index(_ type: String, _ modifier: String?) -> Int? {
+      NavigationInput.vector(maneuvers: [maneuver(type, modifier, 100)], traveled: 0)
+        .firstIndex(of: 1)
+    }
+    #expect(index("exit roundabout", "left") == 27)
+    #expect(index("exit roundabout", "right") == 27)
+    #expect(index("roundabout", "left") == 26)
+    // OSRM gives no side for a uturn; the reference maps it to
+    // kUturnLeft (13), never kUturnRight (12).
+    #expect(index("turn", "uturn") == 13)
+  }
+
+  @Test("Freshness gates are 2 seconds, as the reference TBT gate")
+  func gates() {
+    #expect(NavMap.maxAge == 2)
+    #expect(NavigationInput.maxAge == 2)
   }
 
   @Test("The route is drawn grey over the roads")

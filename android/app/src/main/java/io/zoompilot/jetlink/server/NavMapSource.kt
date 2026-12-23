@@ -18,9 +18,6 @@ import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.cos
-import kotlin.math.max
-import kotlin.math.min
-import kotlin.math.sqrt
 
 /**
  * Feeds the n16 nav_map input: phone GPS for position and heading, road
@@ -38,8 +35,17 @@ import kotlin.math.sqrt
  * on the public OSRM service (no key), overlays the route geometry on
  * the map, and feeds the 47-wide navigation input: the next manoeuvre
  * and its remaining distance, built on the Swift side
- * (JetlinkServer/NavigationInput.swift). No destination, no route, or a
- * stale fix stages zeros, as before.
+ * (JetlinkServer/NavigationInput.swift).
+ *
+ * Gating follows the reference implementation (Tore/geely mapsd.py):
+ * no route means both inputs stage zeros, because the model never saw
+ * a road-only map in training. The render pose snaps to the route
+ * ([RouteSnap]: projection in a window around the previous progress,
+ * heading from the route chord ±50 m); a pose over 50 m from GPS, or
+ * travel against the route heading, is rejected and the last staged
+ * inputs expire on the Swift side within their 2 s freshness gate
+ * rather than being cleared by one bad fix. [feedWithoutRoute] lifts
+ * the no-route gate for comparison only.
  */
 class NavMapSource(private val context: Context, private val scope: CoroutineScope) : LocationListener {
     private var roads: JSONArray? = null
@@ -54,22 +60,28 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         set(value) {
             if (field == value) return
             field = value
+            routeGeneration++
             route = null
-            routeFetchedAt = null
+            offRouteStreak = 0
             Native.navigationClear()
+            Native.navMapClear()
         }
+    /** Comparison switch: feed the road-only map with no route. */
+    var feedWithoutRoute: Boolean = false
     private var route: Route? = null
-    private var routeFetchedAt: Location? = null
-    private var routeFetchedMs = 0L
+    /** Bumped on destination change so an in-flight plan cannot land. */
+    private var routeGeneration = 0
     private var routing = false
+    private var lastRouteAttemptMs = 0L
+    private var offRouteStreak = 0
 
     private class Route(
         /** Manoeuvres as JSON for Native.navigation. */
         val maneuvers: JSONArray,
         /** Route geometry as [[lat, lon], ...] for the map overlay. */
         val geometry: JSONArray,
-        /** Cumulative metres at each geometry point. */
-        val cumulative: DoubleArray,
+        /** Progress tracker over the route geometry. */
+        val snap: RouteSnap,
     )
 
     fun start() {
@@ -77,8 +89,10 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(LocationManager::class.java) ?: return
         try {
-            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 5f, this)
-            manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 5000L, 10f, this)
+            // No minimum distance: a stationary car must keep staging
+            // fresh inputs, or the 2 s freshness gate flickers to zeros.
+            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, this)
+            manager.requestLocationUpdates(LocationManager.NETWORK_PROVIDER, 1000L, 0f, this)
             running = true
         } catch (_: SecurityException) {
             // permission withdrawn between the check and the request
@@ -97,11 +111,32 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
 
     override fun onLocationChanged(location: Location) {
         if (location.hasBearing() && location.speed > 1f) bearing = location.bearing
-        roads?.let {
-            Native.navMap(it.toString(), route?.geometry?.toString() ?: "[]",
-                location.latitude, location.longitude, bearing.toDouble())
+        val currentRoute = route
+        if (currentRoute != null) {
+            val pose = pose(currentRoute, location)
+            if (pose == null) {
+                // Off route, or against it: stage nothing and let the
+                // 2 s freshness gate expire the last inputs, so one bad
+                // fix at the 50 m boundary does not flicker them.
+                offRouteStreak++
+            } else {
+                offRouteStreak = 0
+                roads?.let {
+                    Native.navMap(it.toString(), currentRoute.geometry.toString(),
+                        pose.latitude, pose.longitude, pose.heading)
+                }
+                Native.navigation(currentRoute.maneuvers.toString(), pose.traveled)
+            }
+        } else if (feedWithoutRoute) {
+            roads?.let {
+                Native.navMap(it.toString(), "[]",
+                    location.latitude, location.longitude, bearing.toDouble())
+            }
+            Native.navigationClear()
+        } else {
+            Native.navMapClear()
+            Native.navigationClear()
         }
-        route?.let { Native.navigation(it.maneuvers.toString(), traveled(it, location)) }
         maybeRoute(location)
         val moved = fetchedAt?.distanceTo(location) ?: Float.MAX_VALUE
         val age = System.currentTimeMillis() - fetchedMs
@@ -113,14 +148,36 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
                         roads = fetched
                         fetchedAt = location
                         fetchedMs = System.currentTimeMillis()
-                        Native.navMap(fetched.toString(), route?.geometry?.toString() ?: "[]",
-                            location.latitude, location.longitude, bearing.toDouble())
+                        val currentRoute = route
+                        if (currentRoute != null) {
+                            pose(currentRoute, location)?.let { snapped ->
+                                Native.navMap(fetched.toString(), currentRoute.geometry.toString(),
+                                    snapped.latitude, snapped.longitude, snapped.heading)
+                            }
+                        } else if (feedWithoutRoute) {
+                            Native.navMap(fetched.toString(), "[]",
+                                location.latitude, location.longitude, bearing.toDouble())
+                        }
                     }
                 } finally {
                     fetching = false
                 }
             }
         }
+    }
+
+    /**
+     * The route pose for a fix, advanced by speed times fix age as the
+     * reference renders, with GPS bearing for the against-route check.
+     */
+    private fun pose(route: Route, location: Location): RouteSnap.Pose? {
+        val ageSeconds = ((System.currentTimeMillis() - location.time) / 1000.0).coerceIn(0.0, 2.0)
+        val speed = if (location.hasSpeed()) location.speed.toDouble() else 0.0
+        return route.snap.update(
+            location.latitude, location.longitude,
+            advance = speed * ageSeconds,
+            bearingDegrees = if (location.hasBearing()) location.bearing.toDouble() else null,
+            speed = speed)
     }
 
     @Deprecated("Deprecated in Java")
@@ -130,25 +187,42 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
 
     override fun onProviderDisabled(provider: String) = Unit
 
-    /** Plans or replans the route when the destination is set and stale. */
+    /**
+     * Plans the route when there is none, and replans only after the
+     * car has stayed off it: a planned route stays valid for the whole
+     * trip, and replanning on a timer or every few hundred metres only
+     * risks the route (and its manoeuvres) flipping under the model.
+     * Attempts are throttled so a failing service is not hammered per fix.
+     */
     private fun maybeRoute(location: Location) {
         val dest = destination.split(",").map { it.trim().toDoubleOrNull() }
         if (dest.size != 2 || dest.any { it == null }) {
-            if (route != null) { route = null; Native.navigationClear() }
+            if (route != null) {
+                route = null
+                Native.navigationClear()
+                Native.navMapClear()
+            }
             return
         }
-        val moved = routeFetchedAt?.distanceTo(location) ?: Float.MAX_VALUE
-        val age = System.currentTimeMillis() - routeFetchedMs
-        if (routing || (moved <= ROUTE_REFETCH_METRES && age <= ROUTE_REFETCH_MS)) return
+        if (routing) return
+        if (route != null && offRouteStreak < REPLAN_OFF_ROUTE_FIXES) return
+        val now = System.currentTimeMillis()
+        if (now - lastRouteAttemptMs < ROUTE_ATTEMPT_MS) return
+        lastRouteAttemptMs = now
         routing = true
+        val generation = routeGeneration
         val target = dest[0]!! to dest[1]!!
         scope.launch(Dispatchers.IO) {
             try {
                 fetchRoute(location, target)?.let { fetched ->
-                    route = fetched
-                    routeFetchedAt = location
-                    routeFetchedMs = System.currentTimeMillis()
-                    Native.navigation(fetched.maneuvers.toString(), traveled(fetched, location))
+                    // The destination may have changed while planning.
+                    if (generation == routeGeneration) {
+                        route = fetched
+                        offRouteStreak = 0
+                        pose(fetched, location)?.let {
+                            Native.navigation(fetched.maneuvers.toString(), it.traveled)
+                        }
+                    }
                 }
             } finally {
                 routing = false
@@ -173,74 +247,56 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
             if (connection.responseCode != 200) return null
             val body = connection.inputStream.bufferedReader().readText()
             val route0 = JSONObject(body).optJSONArray("routes")?.optJSONObject(0) ?: return null
-            val maneuvers = JSONArray()
-            var cumulative = 0.0
+            val steps = mutableListOf<Triple<String, String, Double>>()
+            var stepCumulative = 0.0
             val legs = route0.optJSONArray("legs") ?: return null
             for (i in 0 until legs.length()) {
-                val steps = legs.getJSONObject(i).optJSONArray("steps") ?: continue
-                for (j in 0 until steps.length()) {
-                    val step = steps.getJSONObject(j)
+                val legSteps = legs.getJSONObject(i).optJSONArray("steps") ?: continue
+                for (j in 0 until legSteps.length()) {
+                    val step = legSteps.getJSONObject(j)
                     val maneuver = step.optJSONObject("maneuver") ?: continue
-                    maneuvers.put(JSONObject()
-                        .put("type", maneuver.optString("type"))
-                        .put("modifier", maneuver.optString("modifier"))
-                        .put("distance", cumulative))
-                    cumulative += step.optDouble("distance", 0.0)
+                    steps.add(Triple(
+                        maneuver.optString("type"),
+                        maneuver.optString("modifier"),
+                        stepCumulative))
+                    stepCumulative += step.optDouble("distance", 0.0)
                 }
             }
             val coords = route0.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
             val geometry = JSONArray()
-            val along = DoubleArray(coords.length())
-            var previous: Pair<Double, Double>? = null
+            val points = mutableListOf<Pair<Double, Double>>()
             for (i in 0 until coords.length()) {
                 val point = coords.getJSONArray(i)
                 val lat = point.getDouble(1)
                 val lon = point.getDouble(0)
                 geometry.put(JSONArray().put(lat).put(lon))
-                if (i > 0 && previous != null) {
-                    along[i] = along[i - 1] + metres(previous.first, previous.second, lat, lon)
-                }
-                previous = lat to lon
+                points.add(lat to lon)
             }
-            if (geometry.length() < 2) null else Route(maneuvers, geometry, along)
+            if (points.size < 2) return null
+            val snap = RouteSnap(points)
+            // Manoeuvre distances are OSRM step distances; traveled is
+            // measured along the geometry. Scale the former onto the
+            // latter so the two share one ruler (the totals differ by
+            // geometry rounding and simplification).
+            val geometryTotal = snap.cumulative.last()
+            val scale = if (stepCumulative > 0 && geometryTotal > 0) {
+                (geometryTotal / stepCumulative).coerceIn(0.9, 1.1)
+            } else {
+                1.0
+            }
+            val maneuvers = JSONArray()
+            for ((type, modifier, distance) in steps) {
+                maneuvers.put(JSONObject()
+                    .put("type", type)
+                    .put("modifier", modifier)
+                    .put("distance", distance * scale))
+            }
+            Route(maneuvers, geometry, snap)
         } catch (_: Exception) {
             null
         } finally {
             connection.disconnect()
         }
-    }
-
-    /** Metres along the route geometry nearest to [location]. */
-    private fun traveled(route: Route, location: Location): Double {
-        val lat0 = location.latitude
-        val lonScale = 111_320.0 * cos(Math.toRadians(lat0))
-        fun x(lon: Double) = (lon - location.longitude) * lonScale
-        fun y(lat: Double) = (lat - lat0) * 111_320.0
-        var best = Double.MAX_VALUE
-        var bestAlong = 0.0
-        for (i in 1 until route.geometry.length()) {
-            val a = route.geometry.getJSONArray(i - 1)
-            val b = route.geometry.getJSONArray(i)
-            val ax = x(a.getDouble(1)); val ay = y(a.getDouble(0))
-            val bx = x(b.getDouble(1)); val by = y(b.getDouble(0))
-            val dx = bx - ax; val dy = by - ay
-            val length2 = dx * dx + dy * dy
-            val t = if (length2 == 0.0) 0.0 else min(1.0, max(0.0, -(ax * dx + ay * dy) / length2))
-            val px = ax + dx * t; val py = ay + dy * t
-            val distance = sqrt(px * px + py * py)
-            if (distance < best) {
-                best = distance
-                bestAlong = route.cumulative[i - 1] +
-                    (route.cumulative[i] - route.cumulative[i - 1]) * t
-            }
-        }
-        return bestAlong
-    }
-
-    private fun metres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val dy = (lat2 - lat1) * 111_320.0
-        val dx = (lon2 - lon1) * 111_320.0 * cos(Math.toRadians((lat1 + lat2) / 2))
-        return sqrt(dx * dx + dy * dy)
     }
 
     /** Highway ways around [location] as [[[lat, lon], ...], ...]. */
@@ -306,7 +362,9 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         const val RADIUS_METRES = 350.0
         const val REFETCH_METRES = 80f
         const val REFETCH_MS = 60_000L
-        const val ROUTE_REFETCH_METRES = 200f
-        const val ROUTE_REFETCH_MS = 60_000L
+        /** Consecutive off-route fixes before replanning from here. */
+        const val REPLAN_OFF_ROUTE_FIXES = 3
+        /** Minimum spacing between route planning attempts. */
+        const val ROUTE_ATTEMPT_MS = 15_000L
     }
 }

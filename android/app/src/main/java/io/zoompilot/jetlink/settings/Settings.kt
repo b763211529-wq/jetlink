@@ -136,6 +136,8 @@ data class SettingsValues(
     val navMap: Boolean = true,
     /** Navigation destination as "lat,lon"; empty means no route, navigation input zero. */
     val destination: String = "",
+    /** Feed the road-only map with no route, for comparison; off matches training (zeros). */
+    val navMapWithoutRoute: Boolean = false,
 )
 
 class Settings(context: Context) {
@@ -154,6 +156,7 @@ class Settings(context: Context) {
             .putBoolean(DEVELOPER, next.developer)
             .putBoolean(NAV_MAP, next.navMap)
             .putString(DESTINATION, next.destination)
+            .putBoolean(NAV_MAP_WITHOUT_ROUTE, next.navMapWithoutRoute)
             .apply()
         state.value = next
     }
@@ -173,6 +176,7 @@ class Settings(context: Context) {
             developer = prefs.getBoolean(DEVELOPER, Chip.isEmulator),
             navMap = prefs.getBoolean(NAV_MAP, defaults.navMap),
             destination = prefs.getString(DESTINATION, defaults.destination) ?: defaults.destination,
+            navMapWithoutRoute = prefs.getBoolean(NAV_MAP_WITHOUT_ROUTE, defaults.navMapWithoutRoute),
         )
     }
 
@@ -186,6 +190,7 @@ class Settings(context: Context) {
         private const val DEVELOPER = "developer"
         private const val NAV_MAP = "navMap"
         private const val DESTINATION = "destination"
+        private const val NAV_MAP_WITHOUT_ROUTE = "navMapWithoutRoute"
 
         /** Settings from before Automatic are version 1. */
         private const val CURRENT = 2

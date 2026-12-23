@@ -20,7 +20,7 @@ public enum NavigationInput {
   public static let count = 47
   public static let maxDistance: Double = 3000
   /// A vector is fed for this long after the fix it was built from.
-  public static let maxAge: TimeInterval = 15
+  public static let maxAge: TimeInterval = 2
 
   public struct Maneuver: Sendable {
     public var type: String
@@ -103,19 +103,17 @@ public enum NavigationInput {
       default: return 8  // straight, or no modifier
       }
     case "on ramp":
-      switch modifier {
-      case "right": return 18
-      case "left": return 19
-      default: return 17
-      }
+      // Sided types match by substring, as the reference does: a
+      // "slight right" on-ramp still counts as right.
+      if modifier?.contains("right") == true { return 18 }
+      if modifier?.contains("left") == true { return 19 }
+      return 17
     case "off ramp":
-      return modifier == "left" ? 21 : 20
+      return modifier?.contains("left") == true ? 21 : 20
     case "fork":
-      switch modifier {
-      case "right": return 23
-      case "left": return 24
-      default: return 22
-      }
+      if modifier?.contains("right") == true { return 23 }
+      if modifier?.contains("left") == true { return 24 }
+      return 22
     case "roundabout", "rotary", "roundabout turn":
       return 26
     case "exit roundabout", "exit rotary":
