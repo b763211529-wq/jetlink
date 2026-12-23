@@ -1,7 +1,10 @@
 package io.zoompilot.jetlink.server
 
 import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationListener
@@ -54,6 +57,27 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
     private var fetching = false
     private var bearing = 0f
     private var running = false
+    private var amapRegistered = false
+
+    /**
+     * Amap guidance frames: stage the manoeuvre at once, so the input
+     * is fresh even between GPS fixes. The map itself re-renders on
+     * fixes in [onLocationChanged], which also keeps Amap priority
+     * over the OSRM route while guidance is fresh.
+     */
+    private val amapReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val extras = intent.extras ?: return
+            val map = HashMap<String, Any?>()
+            for (key in extras.keySet()) map[key] = extras.get(key)
+            val now = System.currentTimeMillis()
+            val guide = AmapNavi.parse(map, now)
+            AmapNavi.note(map, now)
+            if (guide != null && guide.fresh(now)) {
+                guide.maneuversJson()?.let { Native.navigation(it, 0.0) }
+            }
+        }
+    }
 
     /** "lat,lon" from Settings; changing it drops the current route. */
     var destination: String = ""
@@ -86,6 +110,13 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
 
     fun start() {
         if (running) return
+        if (!amapRegistered) {
+            // Exported: the broadcast comes from the Amap app.
+            ContextCompat.registerReceiver(
+                context, amapReceiver, IntentFilter(AmapNavi.ACTION),
+                ContextCompat.RECEIVER_EXPORTED)
+            amapRegistered = true
+        }
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
         val manager = context.getSystemService(LocationManager::class.java) ?: return
         try {
@@ -102,6 +133,11 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
     }
 
     fun stop() {
+        if (amapRegistered) {
+            context.unregisterReceiver(amapReceiver)
+            amapRegistered = false
+        }
+        AmapNavi.clear()
         if (!running) return
         running = false
         context.getSystemService(LocationManager::class.java)?.removeUpdates(this)
@@ -111,6 +147,19 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
 
     override fun onLocationChanged(location: Location) {
         if (location.hasBearing() && location.speed > 1f) bearing = location.bearing
+        val guide = AmapNavi.guide
+        if (guide != null && guide.fresh(System.currentTimeMillis())) {
+            // Amap is navigating: its manoeuvre wins over the OSRM
+            // route. No route geometry in the broadcast, so the map
+            // is roads at the GPS pose with no overlay.
+            roads?.let {
+                Native.navMap(it.toString(), "[]",
+                    location.latitude, location.longitude, bearing.toDouble())
+            }
+            guide.maneuversJson()?.let { Native.navigation(it, 0.0) }
+            maybeFetchRoads(location)
+            return
+        }
         val currentRoute = route
         if (currentRoute != null) {
             val pose = pose(currentRoute, location)
@@ -138,6 +187,10 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
             Native.navigationClear()
         }
         maybeRoute(location)
+        maybeFetchRoads(location)
+    }
+
+    private fun maybeFetchRoads(location: Location) {
         val moved = fetchedAt?.distanceTo(location) ?: Float.MAX_VALUE
         val age = System.currentTimeMillis() - fetchedMs
         if (!fetching && (moved > REFETCH_METRES || age > REFETCH_MS)) {
@@ -148,8 +201,12 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
                         roads = fetched
                         fetchedAt = location
                         fetchedMs = System.currentTimeMillis()
+                        val guide = AmapNavi.guide
                         val currentRoute = route
-                        if (currentRoute != null) {
+                        if (guide != null && guide.fresh(System.currentTimeMillis())) {
+                            Native.navMap(fetched.toString(), "[]",
+                                location.latitude, location.longitude, bearing.toDouble())
+                        } else if (currentRoute != null) {
                             pose(currentRoute, location)?.let { snapped ->
                                 Native.navMap(fetched.toString(), currentRoute.geometry.toString(),
                                     snapped.latitude, snapped.longitude, snapped.heading)

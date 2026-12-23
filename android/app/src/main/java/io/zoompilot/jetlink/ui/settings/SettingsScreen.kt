@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.zoompilot.jetlink.AppGraph
 import io.zoompilot.jetlink.BuildConfig
+import io.zoompilot.jetlink.server.AmapNavi
 import io.zoompilot.jetlink.server.RunState
 import io.zoompilot.jetlink.server.ServerService
 import io.zoompilot.jetlink.server.Snapshot
@@ -170,12 +171,17 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         FormSection("显示", footer = { FormFooter("屏幕关闭后 Jetlink 仍继续提供服务。") }) {
             SwitchRow("保持屏幕常亮", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
         }
-        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；填目的地经纬度后用 OSRM 规划路线，喂入 navigation 输入并在地图上叠加路线。无路线时两输入为零，与训练分布一致；关闭或无定位时也为零。") }) {
+        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；高德开导航时直接听其广播喂入 navigation（优先）；或填目的地经纬度用 OSRM 规划路线并在地图上叠加。无路线时两输入为零，与训练分布一致；关闭或无定位时也为零。") }) {
             SwitchRow("喂入 nav_map", values.navMap, { on -> actions.update { it.copy(navMap = on) } })
             RowDivider()
             DestinationRow(values, actions)
             RowDivider()
             SwitchRow("无路线也喂道路图（对比）", values.navMapWithoutRoute, { on -> actions.update { it.copy(navMapWithoutRoute = on) } })
+            RowDivider()
+            // What Amap last broadcast, so a drive can check the fields
+            // are really arriving before trusting the input.
+            val amapDebug by AmapNavi.debug.collectAsStateWithLifecycle()
+            ValueRow("高德广播", amapDebug.removePrefix("高德广播 "))
         }
         info.snapshot.disk?.let { disk ->
             FormSection("存储") {
