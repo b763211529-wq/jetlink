@@ -11,3 +11,8 @@
 -dontwarn com.amap.**
 -dontwarn com.autonavi.**
 -dontwarn com.alibaba.**
+# The Amap navi SDK's inner voice is Alibaba NUI: its native library
+# calls back into these by name, and R8 stripped them, crashing with
+# NoSuchMethodError NativeNui.onFileTransEventCallback_ on first use.
+-keep class com.alibaba.idst.nui.** { *; }
+-keep class com.amap.api.** { *; }
