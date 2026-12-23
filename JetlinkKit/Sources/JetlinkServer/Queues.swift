@@ -323,6 +323,34 @@ struct StagingTarget {
   }
 }
 
+/// The nav_map input, when the graph has one: staged every frame from the
+/// host-rendered map (NavMap), or zeros when there is no fresh map, which
+/// is what it was fed before the map was rendered for real. The other
+/// zero-filled inputs (the 47-wide navigation vector) stay zero.
+struct NavMapTarget {
+  let target: StagingTarget?
+  let count: Int
+
+  init(spec: ModelSpec, engine: any Engine) throws {
+    if let shape = spec.zeroFilledInputs.first(where: { $0.name == "nav_map" }) {
+      target = try StagingTarget(engine, shape.name)
+      count = shape.count
+    } else {
+      target = nil
+      count = 0
+    }
+  }
+
+  func stage() {
+    guard let target else { return }
+    if let pixels = NavMap.current(), pixels.count == count {
+      pixels.withUnsafeBytes { Stage.store(u8: $0.baseAddress!, count: count, into: target.pointer, as: target.type) }
+    } else {
+      target.pointer.initializeMemory(as: UInt8.self, repeating: 0, count: count * target.type.size)
+    }
+  }
+}
+
 /// A queued graph (V1, V2): the image, feature and desire queues live here,
 /// and the hidden state each frame returns, which the next pushes into the
 /// feature queue where modeld's prev_feat went.
@@ -342,6 +370,7 @@ final class PolicyQueues: FrameStaging {
   private let scalars: [(offset: Int, count: Int, target: StagingTarget)]
   /// Inputs the server keeps at zero: no value on the wire (ModelSpec.zeroFilledInputs).
   private let zeros: [(pointer: UnsafeMutableRawPointer, bytes: Int)]
+  private let navMap: NavMapTarget
   private let desireOffset: Int
   /// Where hidden_state sits in the driving output.
   private let hidden: Range<Int>
@@ -370,14 +399,16 @@ final class PolicyQueues: FrameStaging {
       let target = try StagingTarget(engine, name)
       return (packed[name]!.lowerBound * 4, engine.inputs[name]!.count, target)
     }
-    zeros = try spec.zeroFilledInputs.map { shape in
+    zeros = try spec.zeroFilledInputs.filter { $0.name != "nav_map" }.map { shape in
       let target = try StagingTarget(engine, shape.name)
       return (target.pointer, shape.count * target.type.size)
     }
+    navMap = try NavMapTarget(spec: spec, engine: engine)
     desireOffset = packed["desire"]!.lowerBound * 4
     prevFeat = .allocate(capacity: hidden.count)
     prevFeat.initialize(repeating: 0, count: hidden.count)
     zeroInputs()
+    navMap.stage()
   }
 
   deinit {
@@ -388,6 +419,7 @@ final class PolicyQueues: FrameStaging {
   func reset() {
     for queue in [imgQueue, bigImgQueue, featQueue, desireQueue] { queue.reset() }
     zeroInputs()
+    navMap.stage()
     newClient()
   }
 
@@ -443,6 +475,7 @@ final class PolicyQueues: FrameStaging {
     for gather in gathers {
       gather.queue.gather(step: frameSkip, into: gather.target.pointer, as: gather.target.type)
     }
+    navMap.stage()
     sampleDesire(into: desire.pointer, as: desire.type)
     for scalar in scalars {
       Stage.store(f32: packed + scalar.offset, count: scalar.count, into: scalar.target.pointer, as: scalar.target.type)
@@ -489,6 +522,7 @@ final class StateLoop: FrameStaging {
   private let frame: StagingTarget
   private let scalars: [(offset: Int, count: Int, target: StagingTarget)]
   private let zeros: [(pointer: UnsafeMutableRawPointer, bytes: Int)]
+  private let navMap: NavMapTarget
 
   init(spec: ModelSpec, engine: any Engine) throws {
     self.engine = engine
@@ -503,16 +537,19 @@ final class StateLoop: FrameStaging {
     try engine.loopState(pairs)
     frame = try StagingTarget(engine, ModelConstants.statefulFrame)
     scalars = try spec.packedLayout.map { ($0.range.lowerBound * 4, $0.range.count, try StagingTarget(engine, $0.name)) }
-    zeros = try spec.zeroFilledInputs.map { shape in
+    zeros = try spec.zeroFilledInputs.filter { $0.name != "nav_map" }.map { shape in
       let target = try StagingTarget(engine, shape.name)
       return (target.pointer, shape.count * target.type.size)
     }
+    navMap = try NavMapTarget(spec: spec, engine: engine)
     zeroInputs()
+    navMap.stage()
   }
 
   func reset() {
     engine.resetState()
     zeroInputs()
+    navMap.stage()
   }
 
   private func zeroInputs() {
@@ -551,6 +588,7 @@ final class StateLoop: FrameStaging {
   }
 
   private func stage(scalars packed: UnsafeRawPointer) {
+    navMap.stage()
     for scalar in scalars {
       Stage.store(f32: packed + scalar.offset, count: scalar.count, into: scalar.target.pointer, as: scalar.target.type)
     }

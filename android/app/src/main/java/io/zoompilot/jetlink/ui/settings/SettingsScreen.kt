@@ -170,6 +170,9 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         FormSection("显示", footer = { FormFooter("屏幕关闭后 Jetlink 仍继续提供服务。") }) {
             SwitchRow("保持屏幕常亮", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
         }
+        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；关闭或无定位时该输入为零，与之前一致。") }) {
+            SwitchRow("喂入 nav_map", values.navMap, { on -> actions.update { it.copy(navMap = on) } })
+        }
         info.snapshot.disk?.let { disk ->
             FormSection("存储") {
                 ValueRow("已下载", Format.bytes(disk.modelsBytes))

@@ -132,6 +132,8 @@ data class SettingsValues(
      * emulator, with no USB host, starts with it on.
      */
     val developer: Boolean = false,
+    /** Feed the n16 nav_map input from GPS + OpenStreetMap roads; off stages zeros. */
+    val navMap: Boolean = true,
 )
 
 class Settings(context: Context) {
@@ -148,6 +150,7 @@ class Settings(context: Context) {
             .putBoolean(KEEP_CPU_AWAKE, next.keepCpuAwake)
             .putBoolean(KEEP_SCREEN_ON, next.keepScreenOn)
             .putBoolean(DEVELOPER, next.developer)
+            .putBoolean(NAV_MAP, next.navMap)
             .apply()
         state.value = next
     }
@@ -165,6 +168,7 @@ class Settings(context: Context) {
             keepCpuAwake = prefs.getBoolean(KEEP_CPU_AWAKE, defaults.keepCpuAwake),
             keepScreenOn = prefs.getBoolean(KEEP_SCREEN_ON, defaults.keepScreenOn),
             developer = prefs.getBoolean(DEVELOPER, Chip.isEmulator),
+            navMap = prefs.getBoolean(NAV_MAP, defaults.navMap),
         )
     }
 
@@ -176,6 +180,7 @@ class Settings(context: Context) {
         private const val KEEP_CPU_AWAKE = "keepCpuAwake"
         private const val KEEP_SCREEN_ON = "keepScreenOn"
         private const val DEVELOPER = "developer"
+        private const val NAV_MAP = "navMap"
 
         /** Settings from before Automatic are version 1. */
         private const val CURRENT = 2

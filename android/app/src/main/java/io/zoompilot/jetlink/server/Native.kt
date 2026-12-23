@@ -39,6 +39,18 @@ object Native {
     /** "nominal", "fair", "serious" or "critical", for the benchmark's reports. */
     external fun reportThermal(label: String)
 
+    /**
+     * Road polylines as JSON [[[lat, lon], ...], ...] around a fix, for the
+     * n16 nav_map input; rendered and staged on the Swift side.
+     */
+    external fun navMap(roads: String, latitude: Double, longitude: Double, headingDegrees: Double)
+
+    /** No fresh map: the nav_map input goes back to zeros. */
+    external fun navMapClear()
+
+    /** The Settings switch for feeding nav_map at all. */
+    external fun navMapEnabled(enabled: Boolean)
+
     /** The onnxruntime version, for Settings before the server has said it. */
     external fun runtimeVersion(): String
 }

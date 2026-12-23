@@ -136,6 +136,30 @@
     Host.shared.thermal = string(env, label)
   }
 
+  /// Road polylines as JSON [[[lat, lon], ...], ...] around a GPS fix, for
+  /// the n16 nav_map input (NavMapSource.kt fetches them).
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_navMap")
+  public func nativeNavMap(_ env: Env, _ cls: jclass?, _ roads: jstring?, _ latitude: jdouble, _ longitude: jdouble, _ heading: jdouble) {
+    guard let data = string(env, roads).data(using: .utf8),
+      let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [[[Double]]]
+    else { return }
+    NavMap.update(
+      roads: parsed.map { $0.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } },
+      latitude: latitude, longitude: longitude, headingDegrees: heading)
+  }
+
+  /// No fresh map: nav_map stages zeros again.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_navMapClear")
+  public func nativeNavMapClear(_ env: Env, _ cls: jclass?) {
+    NavMap.clear()
+  }
+
+  /// The Settings switch for feeding nav_map at all.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_navMapEnabled")
+  public func nativeNavMapEnabled(_ env: Env, _ cls: jclass?, _ enabled: jboolean) {
+    NavMap.setEnabled(enabled != 0)
+  }
+
   /// The onnxruntime version, for Settings before the server has said it.
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_runtimeVersion")
   public func nativeRuntimeVersion(_ env: Env, _ cls: jclass?) -> jstring? {

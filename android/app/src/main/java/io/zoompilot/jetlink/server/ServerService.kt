@@ -41,6 +41,7 @@ import kotlinx.coroutines.withContext
 class ServerService : LifecycleService() {
     private val graph get() = applicationContext.graph
     private var wakeLock: PowerManager.WakeLock? = null
+    private val navMap by lazy { NavMapSource(applicationContext, graph.scope) }
 
     private val usbEvents = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -83,6 +84,13 @@ class ServerService : LifecycleService() {
             }
         }
         lifecycleScope.launch {
+            // the n16 nav_map input, while its switch is on
+            graph.settings.values.map { it.navMap }.distinctUntilChanged().collect { on ->
+                Native.navMapEnabled(on)
+                if (on) navMap.start() else navMap.stop()
+            }
+        }
+        lifecycleScope.launch {
             // the line under the Status title
             combine(graph.server.runState, graph.server.snapshot, graph.usb.usb) { run, snapshot, usb ->
                 StatusState(run, snapshot, usb = usb).subtitle to snapshot.connected
@@ -106,6 +114,7 @@ class ServerService : LifecycleService() {
     }
 
     override fun onDestroy() {
+        navMap.stop()
         unregisterReceiver(usbEvents)
         holdWakeLock(false)
         graph.scope.launch(Dispatchers.IO) {
@@ -165,6 +174,6 @@ class ServerService : LifecycleService() {
         }
 
         /** The settings the server runs with; the screen's own do not restart it. */
-        private fun serverSettings(values: SettingsValues) = values.copy(keepScreenOn = false)
+        private fun serverSettings(values: SettingsValues) = values.copy(keepScreenOn = false, navMap = false)
     }
 }
