@@ -27,6 +27,7 @@ class AmapNaviTest {
         assertEquals("exit roundabout" to "straight", AmapNavi.maneuver(12))
         assertEquals("roundabout" to "straight", AmapNavi.maneuver(21))
         assertEquals("arrive" to "straight", AmapNavi.maneuver(15))
+        assertEquals("depart" to "straight", AmapNavi.maneuver(55))
         assertEquals("notification" to "straight", AmapNavi.maneuver(14))
         assertNull(AmapNavi.maneuver(0))
         assertNull(AmapNavi.maneuver(1))
@@ -52,6 +53,30 @@ class AmapNaviTest {
         assertEquals(
             "[{\"type\":\"turn\",\"modifier\":\"right\",\"distance\":500.0}]",
             guide.maneuversJson())
+    }
+
+    @Test
+    fun departFallsThroughToNextNext() {
+        // Live phone frame 2026-12-23: icon 55 (depart segment,
+        // CUR_SEG_NUM=0), 19 m to 立新路, next-next left turn onto
+        // 北潮路 after a further 258 m. Both manoeuvres are sent;
+        // the Swift side skips depart and feeds left at 277 m.
+        val guide = AmapNavi.parse(
+            mapOf(
+                "KEY_TYPE" to 10001,
+                "ICON" to 55,
+                "NEW_ICON" to 55,
+                "SEG_REMAIN_DIS" to 19,
+                "NEXT_ROAD_NAME" to "立新路",
+                "NEXT_NEXT_ROAD_NAME" to "北潮路",
+                "NEXT_NEXT_TURN_ICON" to 2,
+                "NEXT_SEG_REMAIN_DIS" to 258,
+                "ROUTE_REMAIN_DIS" to 1256,
+            ), nowMs = 0)
+        assertEquals(
+            "[{\"type\":\"depart\",\"modifier\":\"straight\",\"distance\":19.0}," +
+                "{\"type\":\"turn\",\"modifier\":\"left\",\"distance\":277.0}]",
+            guide!!.maneuversJson())
     }
 
     @Test
@@ -92,7 +117,7 @@ class AmapNaviTest {
         val debug = AmapNavi.debug.value
         assertTrue(debug.contains("10001") && debug.contains("13011"))
         assertTrue(debug.contains("icon=55"))
-        assertTrue(debug.contains("未知icon"))
+        assertTrue(debug.contains("当前不喂，无下一个"))
         assertTrue(debug.contains("NEXT_ROAD_NAME=长江路"))
     }
 

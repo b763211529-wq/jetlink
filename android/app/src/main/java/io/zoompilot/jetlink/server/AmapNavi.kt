@@ -33,16 +33,34 @@ object AmapNavi {
         val nextRoadName: String,
         val routeRemainDis: Double,
         val atMs: Long,
+        val nextNextIcon: Int = 0,
+        val nextSegRemainDis: Double = -1.0,
     ) {
         fun fresh(nowMs: Long): Boolean = icon != 0 && nowMs - atMs in 0..FRESH_MS
 
-        /** The manoeuvre as JSON for Native.navigation, traveled = 0. */
+        /**
+         * The manoeuvres as JSON for Native.navigation, traveled = 0:
+         * the current one, then the next-next (`NEXT_NEXT_TURN_ICON`,
+         * at seg + next-seg metres). The Swift side walks the list
+         * like the reference and takes the first eligible command,
+         * so a depart/notification/unknown current icon falls
+         * through to the next-next turn instead of staging zeros.
+         * Hand-built: type/modifier are our own constants, and this
+         * keeps the parser unit-testable without org.json.
+         */
         fun maneuversJson(): String? {
-            val (type, modifier) = maneuver(icon) ?: return null
-            // Hand-built: type/modifier are our own constants, and this
-            // keeps the parser unit-testable without org.json.
-            return "[{\"type\":\"$type\",\"modifier\":\"$modifier\"," +
-                "\"distance\":$segRemainDis}]"
+            val items = mutableListOf<String>()
+            maneuver(icon)?.let { (type, modifier) ->
+                items += "{\"type\":\"$type\",\"modifier\":\"$modifier\"," +
+                    "\"distance\":$segRemainDis}"
+            }
+            if (nextNextIcon != 0 && segRemainDis >= 0 && nextSegRemainDis >= 0) {
+                maneuver(nextNextIcon)?.let { (type, modifier) ->
+                    items += "{\"type\":\"$type\",\"modifier\":\"$modifier\"," +
+                        "\"distance\":${segRemainDis + nextSegRemainDis}}"
+                }
+            }
+            return if (items.isEmpty()) null else items.joinToString(",", "[", "]")
         }
     }
 
@@ -67,6 +85,12 @@ object AmapNavi {
      * U-turn. Waypoint/service-area/tollgate/tunnel (10/13/14/16) are
      * notifications the reference skips; arrive maps to a command the
      * Swift side filters out (numbered <= 6), so it stages zeros.
+     * 55 is the phone app's depart/start-segment icon (seen live
+     * 2026-12-23 at CUR_SEG_NUM=0 on an unnamed road, 19 m to the
+     * next road, next-next a left turn; absent from the public
+     * IconType table and from AmapNavi's convert_tbt_type, which
+     * returns -1 for it). Like the reference's depart it is not
+     * fed itself; the next-next manoeuvre takes its place.
      */
     fun maneuver(icon: Int): Pair<String, String>? = when (icon) {
         2 -> "turn" to "left"
@@ -80,6 +104,7 @@ object AmapNavi {
         11, 21, 22, 23, 24 -> "roundabout" to "straight"
         12 -> "exit roundabout" to "straight"
         15 -> "arrive" to "straight"
+        55 -> "depart" to "straight"
         10, 13, 14, 16 -> "notification" to "straight"
         else -> null
     }
@@ -114,6 +139,8 @@ object AmapNavi {
             nextRoadName = extras["NEXT_ROAD_NAME"] as? String ?: "",
             routeRemainDis = number(extras, "ROUTE_REMAIN_DIS", "ROUTE_REMAIN_DIS_AUTO") ?: -1.0,
             atMs = nowMs,
+            nextNextIcon = number(extras, "NEXT_NEXT_TURN_ICON")?.toInt() ?: 0,
+            nextSegRemainDis = number(extras, "NEXT_SEG_REMAIN_DIS") ?: -1.0,
         )
         if (icon != 0) guide = parsed
         return parsed
@@ -142,7 +169,15 @@ object AmapNavi {
                 append("无引导（未收到10001导航帧）")
             } else {
                 append("icon=${g.icon} 距离=${g.segRemainDis.toInt()}m 下一道路=${g.nextRoadName}")
-                if (maneuver(g.icon) == null) append("（未知icon，未喂入）")
+                val feedable = setOf("turn", "roundabout", "exit roundabout")
+                when {
+                    maneuver(g.icon)?.first in feedable -> Unit
+                    maneuver(g.nextNextIcon)?.first in feedable ->
+                        append("（当前不喂，用下一个 icon=${g.nextNextIcon} " +
+                            "${(g.segRemainDis + g.nextSegRemainDis).toInt()}m）")
+                    maneuver(g.icon) == null -> append("（未知icon，未喂入）")
+                    else -> append("（当前不喂，无下一个）")
+                }
             }
             if (lastGuideExtras.isNotEmpty()) append("\n10001字段: $lastGuideExtras")
         }
