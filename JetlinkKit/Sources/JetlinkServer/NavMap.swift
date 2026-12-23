@@ -34,8 +34,10 @@ public enum NavMap {
 
   /// Renders and keeps a map for `latitude`/`longitude` facing
   /// `headingDegrees` (0 = north, clockwise), from road polylines.
-  public static func update(roads: [[(Double, Double)]], latitude: Double, longitude: Double, headingDegrees: Double, at date: Date = Date()) {
-    let rendered = render(roads: roads, latitude: latitude, longitude: longitude, headingDegrees: headingDegrees)
+  public static func update(
+    roads: [[(Double, Double)]], route: [(Double, Double)] = [], latitude: Double, longitude: Double, headingDegrees: Double, at date: Date = Date()
+  ) {
+    let rendered = render(roads: roads, route: route, latitude: latitude, longitude: longitude, headingDegrees: headingDegrees)
     lock.withLock {
       pixels = rendered
       renderedAt = date
@@ -61,7 +63,8 @@ public enum NavMap {
   /// Heading-up raster: a point `east`/`north` metres from the ego vehicle
   /// lands at x = 128 + right, y = egoY - forward, where forward/right are
   /// the offset rotated into the heading frame.
-  public static func render(roads: [[(Double, Double)]], latitude: Double, longitude: Double, headingDegrees: Double) -> [UInt8] {
+  public static func render(roads: [[(Double, Double)]], route: [(Double, Double)] = [], latitude: Double, longitude: Double, headingDegrees: Double) -> [UInt8]
+  {
     var image = [UInt8](repeating: 0, count: size * size)
     let heading = headingDegrees * .pi / 180
     let sinH = sin(heading)
@@ -77,29 +80,33 @@ public enum NavMap {
       return (Double(size) / 2 + right, Double(egoY) - forward)
     }
 
-    func stamp(_ x: Double, _ y: Double) {
+    func stamp(_ x: Double, _ y: Double, _ value: UInt8) {
       // 3 px wide, as the desktop validation rendered.
       for dy in -1...1 {
         for dx in -1...1 {
           let px = Int(x.rounded()) + dx
           let py = Int(y.rounded()) + dy
           if px >= 0, px < size, py >= 0, py < size {
-            image[py * size + px] = 255
+            image[py * size + px] = value
           }
         }
       }
     }
 
-    for road in roads {
-      let points = road.map(project)
+    func draw(_ line: [(Double, Double)], _ value: UInt8) {
+      let points = line.map(project)
       for (a, b) in zip(points, points.dropFirst()) {
         let steps = max(1, Int(max(abs(b.0 - a.0), abs(b.1 - a.1)).rounded()))
         for step in 0...steps {
           let t = Double(step) / Double(steps)
-          stamp(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t)
+          stamp(a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, value)
         }
       }
     }
+
+    for road in roads { draw(road, 255) }
+    // The planned route over the roads, grey as the reference draws it.
+    if route.count > 1 { draw(route, 128) }
 
     // The ego arrow, as the reference renderer draws it.
     for y in (egoY - 10)...(egoY + 8) {

@@ -13,10 +13,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONArray
+import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Feeds the n16 nav_map input: phone GPS for position and heading, road
@@ -29,6 +33,13 @@ import kotlin.math.cos
  * the last geometry, so heading changes show at once. No permission, no
  * fix, or no network leaves the last map to go stale on the Swift side,
  * which then stages zeros: the behaviour before this input was fed.
+ *
+ * With a destination set in Settings ("lat,lon") it also plans a route
+ * on the public OSRM service (no key), overlays the route geometry on
+ * the map, and feeds the 47-wide navigation input: the next manoeuvre
+ * and its remaining distance, built on the Swift side
+ * (JetlinkServer/NavigationInput.swift). No destination, no route, or a
+ * stale fix stages zeros, as before.
  */
 class NavMapSource(private val context: Context, private val scope: CoroutineScope) : LocationListener {
     private var roads: JSONArray? = null
@@ -37,6 +48,29 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
     private var fetching = false
     private var bearing = 0f
     private var running = false
+
+    /** "lat,lon" from Settings; changing it drops the current route. */
+    var destination: String = ""
+        set(value) {
+            if (field == value) return
+            field = value
+            route = null
+            routeFetchedAt = null
+            Native.navigationClear()
+        }
+    private var route: Route? = null
+    private var routeFetchedAt: Location? = null
+    private var routeFetchedMs = 0L
+    private var routing = false
+
+    private class Route(
+        /** Manoeuvres as JSON for Native.navigation. */
+        val maneuvers: JSONArray,
+        /** Route geometry as [[lat, lon], ...] for the map overlay. */
+        val geometry: JSONArray,
+        /** Cumulative metres at each geometry point. */
+        val cumulative: DoubleArray,
+    )
 
     fun start() {
         if (running) return
@@ -58,11 +92,17 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         running = false
         context.getSystemService(LocationManager::class.java)?.removeUpdates(this)
         Native.navMapClear()
+        Native.navigationClear()
     }
 
     override fun onLocationChanged(location: Location) {
         if (location.hasBearing() && location.speed > 1f) bearing = location.bearing
-        roads?.let { Native.navMap(it.toString(), location.latitude, location.longitude, bearing.toDouble()) }
+        roads?.let {
+            Native.navMap(it.toString(), route?.geometry?.toString() ?: "[]",
+                location.latitude, location.longitude, bearing.toDouble())
+        }
+        route?.let { Native.navigation(it.maneuvers.toString(), traveled(it, location)) }
+        maybeRoute(location)
         val moved = fetchedAt?.distanceTo(location) ?: Float.MAX_VALUE
         val age = System.currentTimeMillis() - fetchedMs
         if (!fetching && (moved > REFETCH_METRES || age > REFETCH_MS)) {
@@ -73,7 +113,8 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
                         roads = fetched
                         fetchedAt = location
                         fetchedMs = System.currentTimeMillis()
-                        Native.navMap(fetched.toString(), location.latitude, location.longitude, bearing.toDouble())
+                        Native.navMap(fetched.toString(), route?.geometry?.toString() ?: "[]",
+                            location.latitude, location.longitude, bearing.toDouble())
                     }
                 } finally {
                     fetching = false
@@ -88,6 +129,119 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
     override fun onProviderEnabled(provider: String) = Unit
 
     override fun onProviderDisabled(provider: String) = Unit
+
+    /** Plans or replans the route when the destination is set and stale. */
+    private fun maybeRoute(location: Location) {
+        val dest = destination.split(",").map { it.trim().toDoubleOrNull() }
+        if (dest.size != 2 || dest.any { it == null }) {
+            if (route != null) { route = null; Native.navigationClear() }
+            return
+        }
+        val moved = routeFetchedAt?.distanceTo(location) ?: Float.MAX_VALUE
+        val age = System.currentTimeMillis() - routeFetchedMs
+        if (routing || (moved <= ROUTE_REFETCH_METRES && age <= ROUTE_REFETCH_MS)) return
+        routing = true
+        val target = dest[0]!! to dest[1]!!
+        scope.launch(Dispatchers.IO) {
+            try {
+                fetchRoute(location, target)?.let { fetched ->
+                    route = fetched
+                    routeFetchedAt = location
+                    routeFetchedMs = System.currentTimeMillis()
+                    Native.navigation(fetched.maneuvers.toString(), traveled(fetched, location))
+                }
+            } finally {
+                routing = false
+            }
+        }
+    }
+
+    /**
+     * OSRM driving route with steps. Each step's manoeuvre sits at the
+     * cumulative distance of the steps before it; geometry is the route
+     * polyline in GeoJSON order, flipped to [lat, lon].
+     */
+    private fun fetchRoute(from: Location, dest: Pair<Double, Double>): Route? {
+        val url = "https://router.project-osrm.org/route/v1/driving/" +
+            "${from.longitude},${from.latitude};${dest.second},${dest.first}" +
+            "?steps=true&overview=full&geometries=geojson"
+        val connection = URL(url).openConnection() as HttpURLConnection
+        connection.connectTimeout = 10_000
+        connection.readTimeout = 15_000
+        connection.setRequestProperty("User-Agent", "Jetlink navigation (openpilot model input)")
+        return try {
+            if (connection.responseCode != 200) return null
+            val body = connection.inputStream.bufferedReader().readText()
+            val route0 = JSONObject(body).optJSONArray("routes")?.optJSONObject(0) ?: return null
+            val maneuvers = JSONArray()
+            var cumulative = 0.0
+            val legs = route0.optJSONArray("legs") ?: return null
+            for (i in 0 until legs.length()) {
+                val steps = legs.getJSONObject(i).optJSONArray("steps") ?: continue
+                for (j in 0 until steps.length()) {
+                    val step = steps.getJSONObject(j)
+                    val maneuver = step.optJSONObject("maneuver") ?: continue
+                    maneuvers.put(JSONObject()
+                        .put("type", maneuver.optString("type"))
+                        .put("modifier", maneuver.optString("modifier"))
+                        .put("distance", cumulative))
+                    cumulative += step.optDouble("distance", 0.0)
+                }
+            }
+            val coords = route0.optJSONObject("geometry")?.optJSONArray("coordinates") ?: return null
+            val geometry = JSONArray()
+            val along = DoubleArray(coords.length())
+            var previous: Pair<Double, Double>? = null
+            for (i in 0 until coords.length()) {
+                val point = coords.getJSONArray(i)
+                val lat = point.getDouble(1)
+                val lon = point.getDouble(0)
+                geometry.put(JSONArray().put(lat).put(lon))
+                if (i > 0 && previous != null) {
+                    along[i] = along[i - 1] + metres(previous.first, previous.second, lat, lon)
+                }
+                previous = lat to lon
+            }
+            if (geometry.length() < 2) null else Route(maneuvers, geometry, along)
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    /** Metres along the route geometry nearest to [location]. */
+    private fun traveled(route: Route, location: Location): Double {
+        val lat0 = location.latitude
+        val lonScale = 111_320.0 * cos(Math.toRadians(lat0))
+        fun x(lon: Double) = (lon - location.longitude) * lonScale
+        fun y(lat: Double) = (lat - lat0) * 111_320.0
+        var best = Double.MAX_VALUE
+        var bestAlong = 0.0
+        for (i in 1 until route.geometry.length()) {
+            val a = route.geometry.getJSONArray(i - 1)
+            val b = route.geometry.getJSONArray(i)
+            val ax = x(a.getDouble(1)); val ay = y(a.getDouble(0))
+            val bx = x(b.getDouble(1)); val by = y(b.getDouble(0))
+            val dx = bx - ax; val dy = by - ay
+            val length2 = dx * dx + dy * dy
+            val t = if (length2 == 0.0) 0.0 else min(1.0, max(0.0, -(ax * dx + ay * dy) / length2))
+            val px = ax + dx * t; val py = ay + dy * t
+            val distance = sqrt(px * px + py * py)
+            if (distance < best) {
+                best = distance
+                bestAlong = route.cumulative[i - 1] +
+                    (route.cumulative[i] - route.cumulative[i - 1]) * t
+            }
+        }
+        return bestAlong
+    }
+
+    private fun metres(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
+        val dy = (lat2 - lat1) * 111_320.0
+        val dx = (lon2 - lon1) * 111_320.0 * cos(Math.toRadians((lat1 + lat2) / 2))
+        return sqrt(dx * dx + dy * dy)
+    }
 
     /** Highway ways around [location] as [[[lat, lon], ...], ...]. */
     private fun fetchRoads(location: Location): JSONArray? {
@@ -152,5 +306,7 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         const val RADIUS_METRES = 350.0
         const val REFETCH_METRES = 80f
         const val REFETCH_MS = 60_000L
+        const val ROUTE_REFETCH_METRES = 200f
+        const val ROUTE_REFETCH_MS = 60_000L
     }
 }

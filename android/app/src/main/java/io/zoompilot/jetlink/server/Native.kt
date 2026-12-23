@@ -43,7 +43,16 @@ object Native {
      * Road polylines as JSON [[[lat, lon], ...], ...] around a fix, for the
      * n16 nav_map input; rendered and staged on the Swift side.
      */
-    external fun navMap(roads: String, latitude: Double, longitude: Double, headingDegrees: Double)
+    external fun navMap(roads: String, route: String, latitude: Double, longitude: Double, headingDegrees: Double)
+
+    /**
+     * Route manoeuvres as JSON [{type, modifier, distance}, ...] and how
+     * far along the route the phone is, for the n16 navigation input.
+     */
+    external fun navigation(maneuvers: String, traveled: Double)
+
+    /** No route: the navigation input goes back to zeros. */
+    external fun navigationClear()
 
     /** No fresh map: the nav_map input goes back to zeros. */
     external fun navMapClear()

@@ -134,6 +134,8 @@ data class SettingsValues(
     val developer: Boolean = false,
     /** Feed the n16 nav_map input from GPS + OpenStreetMap roads; off stages zeros. */
     val navMap: Boolean = true,
+    /** Navigation destination as "lat,lon"; empty means no route, navigation input zero. */
+    val destination: String = "",
 )
 
 class Settings(context: Context) {
@@ -151,6 +153,7 @@ class Settings(context: Context) {
             .putBoolean(KEEP_SCREEN_ON, next.keepScreenOn)
             .putBoolean(DEVELOPER, next.developer)
             .putBoolean(NAV_MAP, next.navMap)
+            .putString(DESTINATION, next.destination)
             .apply()
         state.value = next
     }
@@ -169,6 +172,7 @@ class Settings(context: Context) {
             keepScreenOn = prefs.getBoolean(KEEP_SCREEN_ON, defaults.keepScreenOn),
             developer = prefs.getBoolean(DEVELOPER, Chip.isEmulator),
             navMap = prefs.getBoolean(NAV_MAP, defaults.navMap),
+            destination = prefs.getString(DESTINATION, defaults.destination) ?: defaults.destination,
         )
     }
 
@@ -181,6 +185,7 @@ class Settings(context: Context) {
         private const val KEEP_SCREEN_ON = "keepScreenOn"
         private const val DEVELOPER = "developer"
         private const val NAV_MAP = "navMap"
+        private const val DESTINATION = "destination"
 
         /** Settings from before Automatic are version 1. */
         private const val CURRENT = 2

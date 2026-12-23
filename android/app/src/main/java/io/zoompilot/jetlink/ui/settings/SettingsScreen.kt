@@ -170,8 +170,10 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         FormSection("显示", footer = { FormFooter("屏幕关闭后 Jetlink 仍继续提供服务。") }) {
             SwitchRow("保持屏幕常亮", values.keepScreenOn, { on -> actions.update { it.copy(keepScreenOn = on) } })
         }
-        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；关闭或无定位时该输入为零，与之前一致。") }) {
+        FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；填目的地经纬度后用 OSRM 规划路线，喂入 navigation 输入并在地图上叠加路线。关闭、无定位或无目的地时对应输入为零，与之前一致。") }) {
             SwitchRow("喂入 nav_map", values.navMap, { on -> actions.update { it.copy(navMap = on) } })
+            RowDivider()
+            DestinationRow(values, actions)
         }
         info.snapshot.disk?.let { disk ->
             FormSection("存储") {
@@ -193,6 +195,45 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
             Developer(values, info, actions)
         }
         About(values, info, actions)
+    }
+}
+
+@Composable
+private fun DestinationRow(values: SettingsValues, actions: SettingsActions) {
+    val colors = JetlinkTheme.colors
+    val focus = LocalFocusManager.current
+    var text by remember(values.destination) { mutableStateOf(values.destination) }
+    val parsed = text.split(",").map { it.trim().toDoubleOrNull() }
+    val valid = text.isBlank() || (parsed.size == 2 && parsed.all { it != null })
+    val apply = {
+        if (valid && text != values.destination) actions.update { it.copy(destination = text.trim()) }
+        focus.clearFocus()
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("目的地", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        BasicTextField(
+            value = text,
+            onValueChange = { text = it.take(40) },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.secondaryText, textAlign = TextAlign.End),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { apply() }),
+            modifier = Modifier.width(180.dp),
+            decorationBox = { inner ->
+                if (text.isEmpty()) {
+                    Text("纬度,经度", style = MaterialTheme.typography.bodyLarge, color = colors.secondaryText, textAlign = TextAlign.End, modifier = Modifier.fillMaxWidth())
+                }
+                inner()
+            },
+        )
+    }
+    if (valid && text.trim() != values.destination) {
+        RowDivider()
+        ActionRow(if (text.isBlank()) "清除目的地" else "使用该目的地", { apply() }, color = MaterialTheme.colorScheme.primary, chevron = false)
     }
 }
 

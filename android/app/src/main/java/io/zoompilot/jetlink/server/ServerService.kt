@@ -85,8 +85,9 @@ class ServerService : LifecycleService() {
         }
         lifecycleScope.launch {
             // the n16 nav_map input, while its switch is on
-            graph.settings.values.map { it.navMap }.distinctUntilChanged().collect { on ->
+            graph.settings.values.map { it.navMap to it.destination }.distinctUntilChanged().collect { (on, destination) ->
                 Native.navMapEnabled(on)
+                navMap.destination = destination
                 if (on) navMap.start() else navMap.stop()
             }
         }
@@ -174,6 +175,6 @@ class ServerService : LifecycleService() {
         }
 
         /** The settings the server runs with; the screen's own do not restart it. */
-        private fun serverSettings(values: SettingsValues) = values.copy(keepScreenOn = false, navMap = false)
+        private fun serverSettings(values: SettingsValues) = values.copy(keepScreenOn = false, navMap = false, destination = "")
     }
 }

@@ -139,13 +139,42 @@
   /// Road polylines as JSON [[[lat, lon], ...], ...] around a GPS fix, for
   /// the n16 nav_map input (NavMapSource.kt fetches them).
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_navMap")
-  public func nativeNavMap(_ env: Env, _ cls: jclass?, _ roads: jstring?, _ latitude: jdouble, _ longitude: jdouble, _ heading: jdouble) {
+  public func nativeNavMap(_ env: Env, _ cls: jclass?, _ roads: jstring?, _ route: jstring?, _ latitude: jdouble, _ longitude: jdouble, _ heading: jdouble) {
     guard let data = string(env, roads).data(using: .utf8),
       let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [[[Double]]]
     else { return }
+    let routePoints =
+      (string(env, route).data(using: .utf8)
+      .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [[Double]] } ?? [])
+      .compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }
     NavMap.update(
       roads: parsed.map { $0.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil } },
+      route: routePoints,
       latitude: latitude, longitude: longitude, headingDegrees: heading)
+  }
+
+  /// Route manoeuvres as JSON [{"type":..,"modifier":..,"distance":..}, ...]
+  /// (distance from route start, metres) and how far along the route the
+  /// phone is, for the n16 navigation input.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_navigation")
+  public func nativeNavigation(_ env: Env, _ cls: jclass?, _ maneuvers: jstring?, _ traveled: jdouble) {
+    guard let data = string(env, maneuvers).data(using: .utf8),
+      let parsed = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]]
+    else { return }
+    NavigationInput.update(
+      maneuvers: parsed.compactMap { item in
+        guard let type = item["type"] as? String,
+          let distance = (item["distance"] as? NSNumber)?.doubleValue
+        else { return nil }
+        return NavigationInput.Maneuver(type: type, modifier: item["modifier"] as? String, distance: distance)
+      },
+      traveled: traveled)
+  }
+
+  /// No route: the navigation input goes back to zeros.
+  @_cdecl("Java_io_zoompilot_jetlink_server_Native_navigationClear")
+  public func nativeNavigationClear(_ env: Env, _ cls: jclass?) {
+    NavigationInput.clear()
   }
 
   /// No fresh map: nav_map stages zeros again.
@@ -158,6 +187,7 @@
   @_cdecl("Java_io_zoompilot_jetlink_server_Native_navMapEnabled")
   public func nativeNavMapEnabled(_ env: Env, _ cls: jclass?, _ enabled: jboolean) {
     NavMap.setEnabled(enabled != 0)
+    NavigationInput.setEnabled(enabled != 0)
   }
 
   /// The onnxruntime version, for Settings before the server has said it.
