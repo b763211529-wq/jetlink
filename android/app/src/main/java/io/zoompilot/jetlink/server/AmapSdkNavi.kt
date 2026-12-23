@@ -5,7 +5,10 @@ import android.location.LocationManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.amap.api.location.AMapLocation
 import com.amap.api.location.AMapLocationClient
+import com.amap.api.location.AMapLocationClientOption
+import com.amap.api.location.AMapLocationListener
 import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.LatLng
 import com.amap.api.navi.AMapNavi
@@ -92,7 +95,9 @@ object AmapSdkNavi {
     // Strong reference for the in-flight search: a local PoiSearch can
     // be GC'd before its async callback, leaving 搜索中 forever.
     private var activeSearch: PoiSearch? = null
+    private var activeLocationClient: AMapLocationClient? = null
     private var searchGeneration = 0
+    private var planGeneration = 0
     private val mainHandler = Handler(Looper.getMainLooper())
     private var dest: Poi? = null
 
@@ -211,14 +216,53 @@ object AmapSdkNavi {
         val amapNavi = ensureInit(context)
         dest = poi
         _state.value = State.Planning
-        val end = NaviPoi(poi.name, LatLng(poi.lat, poi.lon), poi.id)
-        val start = lastFix(context)?.let { (lat, lon) ->
-            val gcj = wgsToGcj(lat, lon)
-            NaviPoi("当前位置", LatLng(gcj.first, gcj.second), "")
+        val generation = ++planGeneration
+        if (!validChinaCoordinate(poi.lat, poi.lon)) {
+            _state.value = State.Failed("目的地坐标无效（${poi.lat}, ${poi.lon}）")
+            return
         }
-        // A null start lets the SDK locate itself.
+
+        // Error 3 is "invalid origin". The old code passed a null
+        // start whenever Android had no cached fix and expected the
+        // navi SDK to locate itself; on the user's phone that path
+        // produced exactly error 3. Resolve a real GCJ-02 origin
+        // first and never hand the SDK an empty/invalid start.
+        val cached = lastFix(context)?.let { (lat, lon) -> wgsToGcj(lat, lon) }
+        if (cached != null && validChinaCoordinate(cached.first, cached.second)) {
+            calculateRoute(amapNavi, poi, cached, generation)
+            return
+        }
+        locateOrigin(context) { origin, error ->
+            if (generation != planGeneration || _state.value !is State.Planning) return@locateOrigin
+            if (origin == null) {
+                _state.value = State.Failed("定位不到起点：$error")
+            } else {
+                try {
+                    calculateRoute(amapNavi, poi, origin, generation)
+                } catch (e: Throwable) {
+                    fail("路线规划失败", e)
+                }
+            }
+        }
+    }
+
+    private fun calculateRoute(
+        amapNavi: AMapNavi,
+        poi: Poi,
+        originGcj: Pair<Double, Double>,
+        generation: Int,
+    ) {
+        val start = NaviPoi("当前位置", LatLng(originGcj.first, originGcj.second), "")
+        val end = NaviPoi(poi.name, LatLng(poi.lat, poi.lon), poi.id)
+        Log.i(
+            TAG,
+            "calculateDriveRoute origin=${originGcj.first},${originGcj.second} " +
+                "dest=${poi.lat},${poi.lon} poiId=${poi.id}",
+        )
+        // Official examples pass null (not an empty list) for no
+        // waypoints in the NaviPoi overload.
         val ok = amapNavi.calculateDriveRoute(
-            start, end, emptyList(),
+            start, end, null,
             PathPlanningStrategy.DRIVING_MULTIPLE_ROUTES_DEFAULT,
         )
         if (!ok) {
@@ -226,12 +270,77 @@ object AmapSdkNavi {
             return
         }
         mainHandler.postDelayed({
-            if (_state.value is State.Planning) {
+            if (generation == planGeneration && _state.value is State.Planning) {
                 Log.e(TAG, "route planning timeout, no callback")
                 _state.value = State.Failed("路线规划超时无回调（网络或Key鉴权？）")
             }
         }, 20_000)
     }
+
+    /** One high-accuracy Amap fix; its coordinates are already GCJ-02. */
+    private fun locateOrigin(
+        context: Context,
+        done: (Pair<Double, Double>?, String) -> Unit,
+    ) {
+        var finished = false
+        lateinit var client: AMapLocationClient
+        fun finish(origin: Pair<Double, Double>?, error: String) {
+            if (finished) return
+            finished = true
+            try {
+                client.stopLocation()
+                client.onDestroy()
+            } catch (e: Throwable) {
+                Log.e(TAG, "destroy location client", e)
+            }
+            if (activeLocationClient === client) activeLocationClient = null
+            done(origin, error)
+        }
+
+        client = AMapLocationClient(context.applicationContext)
+        activeLocationClient = client
+        val option = AMapLocationClientOption().apply {
+            locationMode = AMapLocationClientOption.AMapLocationMode.Hight_Accuracy
+            isOnceLocation = true
+            isOnceLocationLatest = true
+            isNeedAddress = false
+            httpTimeOut = 10_000
+        }
+        client.setLocationOption(option)
+        client.setLocationListener(object : AMapLocationListener {
+            override fun onLocationChanged(location: AMapLocation?) {
+                if (location == null) {
+                    finish(null, "定位无结果")
+                    return
+                }
+                if (location.errorCode != 0) {
+                    finish(
+                        null,
+                        "高德定位错误 ${location.errorCode} ${location.errorInfo ?: ""}".trim(),
+                    )
+                    return
+                }
+                val origin = location.latitude to location.longitude
+                if (!validChinaCoordinate(origin.first, origin.second)) {
+                    finish(null, "定位坐标无效（${origin.first}, ${origin.second}）")
+                } else {
+                    Log.i(
+                        TAG,
+                        "origin fix ${origin.first},${origin.second} " +
+                            "accuracy=${location.accuracy}m type=${location.locationType}",
+                    )
+                    finish(origin, "")
+                }
+            }
+        })
+        mainHandler.postDelayed({ finish(null, "定位超时") }, 12_000)
+        client.startLocation()
+    }
+
+    internal fun validChinaCoordinate(lat: Double, lon: Double): Boolean =
+        lat.isFinite() && lon.isFinite() &&
+            lat in 3.0..54.0 && lon in 73.0..136.0 &&
+            !(lat == 0.0 && lon == 0.0)
 
     /** Picks a planned route and starts background GPS navigation. */
     fun start(routeId: Int) = try {
@@ -276,12 +385,24 @@ object AmapSdkNavi {
         Log.i(TAG, "route geometry ${routePoints.size} points")
     }
 
-    /** Last GPS/network fix in WGS-84, if the system has one. */
+    /** Fresh last fix in WGS-84, if the system has a usable one. */
     private fun lastFix(context: Context): Pair<Double, Double>? {
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
         return try {
-            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
-                .mapNotNull { manager.getLastKnownLocation(it) }
+            val now = System.currentTimeMillis()
+            manager.allProviders
+                .mapNotNull { provider ->
+                    try {
+                        manager.getLastKnownLocation(provider)
+                    } catch (_: IllegalArgumentException) {
+                        null
+                    }
+                }
+                .filter {
+                    validChinaCoordinate(it.latitude, it.longitude) &&
+                        now - it.time in 0..300_000 &&
+                        (!it.hasAccuracy() || it.accuracy <= 500f)
+                }
                 .maxByOrNull { it.time }
                 ?.let { it.latitude to it.longitude }
         } catch (_: SecurityException) {
@@ -352,7 +473,8 @@ object AmapSdkNavi {
         }
 
         override fun onCalculateRouteFailure(code: Int) {
-            _state.value = State.Failed("路线规划失败（$code）")
+            val hint = if (code == 3) "起点错误" else ""
+            _state.value = State.Failed("路线规划失败（$code $hint）".trim())
         }
 
         override fun onArriveDestination() {
@@ -410,8 +532,19 @@ object AmapSdkNavi {
             }
         }
         override fun onCalculateRouteFailure(result: AMapCalcRouteResult) {
+            Log.e(
+                TAG,
+                "calculate route failure code=${result.errorCode} " +
+                    "detail=${result.errorDetail} description=${result.errorDescription}",
+            )
             if (_state.value !is State.Navigating) {
-                _state.value = State.Failed("路线规划失败（${result.errorCode}）")
+                val detail = listOfNotNull(result.errorDetail, result.errorDescription)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .joinToString(" ")
+                _state.value = State.Failed(
+                    "路线规划失败（${result.errorCode} $detail）".trim(),
+                )
             }
         }
         override fun onNaviRouteNotify(data: AMapNaviRouteNotifyData) = Unit

@@ -26,6 +26,14 @@ class AmapSdkNaviTest {
     }
 
     @Test
+    fun originCoordinateValidation() {
+        assertTrue(AmapSdkNavi.validChinaCoordinate(31.8834, 120.2817))
+        assertTrue(!AmapSdkNavi.validChinaCoordinate(0.0, 0.0))
+        assertTrue(!AmapSdkNavi.validChinaCoordinate(120.2817, 31.8834))
+        assertTrue(!AmapSdkNavi.validChinaCoordinate(Double.NaN, 120.2817))
+    }
+
+    @Test
     fun guideFromNaviInfo() {
         val guide = AmapSdkNavi.guideFrom(
             iconType = 3,
