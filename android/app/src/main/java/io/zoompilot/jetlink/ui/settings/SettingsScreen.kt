@@ -181,7 +181,16 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
             // What Amap last broadcast, so a drive can check the fields
             // are really arriving before trusting the input.
             val amapDebug by AmapNavi.debug.collectAsStateWithLifecycle()
-            ValueRow("高德广播", amapDebug.removePrefix("高德广播 "))
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text("高德广播", style = MaterialTheme.typography.bodyLarge)
+                SelectionContainer {
+                    Text(
+                        amapDebug,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = JetlinkTheme.colors.secondaryText,
+                    )
+                }
+            }
         }
         info.snapshot.disk?.let { disk ->
             FormSection("存储") {

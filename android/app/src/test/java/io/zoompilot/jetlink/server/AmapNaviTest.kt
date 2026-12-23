@@ -79,6 +79,24 @@ class AmapNaviTest {
     }
 
     @Test
+    fun tmcFrameDoesNotOverwriteDebug() {
+        // Phone Amap interleaves 13011 TMC frames (~6s) with 10001
+        // guidance; the Settings line must keep showing the guide.
+        AmapNavi.clear()
+        val guideExtras = mapOf<String, Any?>(
+            "KEY_TYPE" to 10001, "NEW_ICON" to 55, "SEG_REMAIN_DIS" to 1900,
+            "NEXT_ROAD_NAME" to "长江路")
+        AmapNavi.parse(guideExtras, nowMs = 0)
+        AmapNavi.note(guideExtras, nowMs = 0)
+        AmapNavi.note(mapOf("KEY_TYPE" to 13011, "EXTRA_TMC_SEGMENT" to "{}"), nowMs = 1)
+        val debug = AmapNavi.debug.value
+        assertTrue(debug.contains("10001") && debug.contains("13011"))
+        assertTrue(debug.contains("icon=55"))
+        assertTrue(debug.contains("未知icon"))
+        assertTrue(debug.contains("NEXT_ROAD_NAME=长江路"))
+    }
+
+    @Test
     fun navigationEndClearsGuide() {
         AmapNavi.parse(
             mapOf("KEY_TYPE" to 10001, "ICON" to 3, "SEG_REMAIN_DIS" to 100), nowMs = 0)

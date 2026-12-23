@@ -50,11 +50,13 @@ object AmapNavi {
     var guide: Guide? = null
         private set
 
-    private val _debug = MutableStateFlow("高德广播：未收到")
+    private val _debug = MutableStateFlow("未收到")
     /** Last broadcast, for the Settings screen: what Amap actually sent. */
     val debug: StateFlow<String> = _debug
 
     private var lastLogMs = 0L
+    private val seenTypes = sortedSetOf<Int>()
+    private var lastGuideExtras = ""
 
     /**
      * Amap IconType to the (type, modifier) pair NavigationInput.swift
@@ -117,15 +119,33 @@ object AmapNavi {
         return parsed
     }
 
-    /** Records a broadcast for logcat and Settings, throttled to 1/s. */
+    /**
+     * Records a broadcast for logcat and Settings, throttled to 1/s.
+     * Other frame types (13011 TMC traffic every ~6s, 13012 lanes,
+     * 60073 lights) must not overwrite the guidance display: the
+     * debug line reports the last 10001 guide plus every KEY_TYPE
+     * seen, and dumps the last 10001 extras in full so an unknown
+     * icon (e.g. 55 on the phone app) can be identified from a
+     * screenshot.
+     */
     fun note(extras: Map<String, Any?>, nowMs: Long) {
         val keyType = number(extras, "KEY_TYPE", "EXTRA_TYPE")?.toInt()
+        keyType?.let { seenTypes += it }
         val summary = extras.entries
             .sortedBy { it.key }
             .joinToString(" ") { (key, value) -> "$key=${value.toString().take(40)}" }
-        _debug.value = "高德广播 KEY_TYPE=$keyType " +
-            (guide?.let { "icon=${it.icon} 距离=${it.segRemainDis.toInt()}m 下一道路=${it.nextRoadName}" }
-                ?: "无引导")
+        if (keyType == 10001) lastGuideExtras = summary
+        val g = guide
+        _debug.value = buildString {
+            append("收到类型 $seenTypes\n")
+            if (g == null) {
+                append("无引导（未收到10001导航帧）")
+            } else {
+                append("icon=${g.icon} 距离=${g.segRemainDis.toInt()}m 下一道路=${g.nextRoadName}")
+                if (maneuver(g.icon) == null) append("（未知icon，未喂入）")
+            }
+            if (lastGuideExtras.isNotEmpty()) append("\n10001字段: $lastGuideExtras")
+        }
         if (nowMs - lastLogMs >= 1_000L) {
             lastLogMs = nowMs
             Log.i(TAG, summary.take(1000))
