@@ -163,13 +163,13 @@ object AmapSdkNavi {
             }
         }, 15_000)
         search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
-            override fun onPoiSearched(result: PoiResult, code: Int) = try {
+            override fun onPoiSearched(result: PoiResult?, code: Int) = try {
                 onPoiSearchedInner(result, code)
             } catch (e: Throwable) {
                 fail("搜索失败", e)
             }
 
-            private fun onPoiSearchedInner(result: PoiResult, code: Int) {
+            private fun onPoiSearchedInner(result: PoiResult?, code: Int) {
                 Log.i(TAG, "poi search callback code=$code")
                 if (code != 1000) {
                     val hint = when (code) {
@@ -182,7 +182,7 @@ object AmapSdkNavi {
                     _state.value = State.Failed("搜索失败（$code $hint）".trim())
                     return
                 }
-                val pois = result.pois.mapNotNull { item: PoiItem ->
+                val pois = (result?.pois ?: emptyList()).mapNotNull { item: PoiItem ->
                     val point = item.latLonPoint ?: return@mapNotNull null
                     Poi(
                         name = item.title ?: "",
@@ -196,7 +196,7 @@ object AmapSdkNavi {
                 _state.value = if (pois.isEmpty()) State.Failed("没搜到") else State.Results(pois)
             }
 
-            override fun onPoiItemSearched(item: PoiItem, code: Int) = Unit
+            override fun onPoiItemSearched(item: PoiItem?, code: Int) = Unit
         })
         search.searchPOIAsyn()
     }
