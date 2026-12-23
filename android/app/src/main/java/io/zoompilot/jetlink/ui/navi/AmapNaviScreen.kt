@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,7 +27,13 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amap.api.navi.AMapNaviView
+import com.amap.api.navi.AMapNaviViewListener
 import io.zoompilot.jetlink.server.AmapSdkNavi
 import io.zoompilot.jetlink.ui.JetlinkTheme
 import io.zoompilot.jetlink.ui.components.ActionRow
@@ -35,6 +42,7 @@ import io.zoompilot.jetlink.ui.components.FormFooter
 import io.zoompilot.jetlink.ui.components.FormSection
 import io.zoompilot.jetlink.ui.components.PushedScreen
 import io.zoompilot.jetlink.ui.components.RowDivider
+import io.zoompilot.jetlink.ui.components.SwitchRow
 
 /**
  * Built-in Amap navigation: search a destination, pick a route,
@@ -48,9 +56,57 @@ fun AmapNaviScreen(back: () -> Unit) {
     val context = LocalContext.current
     val state by AmapSdkNavi.state.collectAsStateWithLifecycle()
     val status by AmapSdkNavi.status.collectAsStateWithLifecycle()
+    val voice by AmapSdkNavi.voiceEnabled.collectAsStateWithLifecycle()
     var keyword by remember { mutableStateOf("") }
 
     PushedScreen("高德导航", back) { padding ->
+        val navigating = state as? AmapSdkNavi.State.Navigating
+        if (navigating != null) {
+            // Upper half keeps status/performance info; the navi
+            // map (route, arrow, remain distance/time) embeds in
+            // the lower half. Guidance feeding is unchanged.
+            Column(
+                Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize(),
+            ) {
+                Column(
+                    Modifier.weight(1f).fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = CardSpacing, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(20.dp),
+                ) {
+                    FormSection("导航中") {
+                        Column(
+                            Modifier.fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                        ) {
+                            Text(
+                                navigating.dest.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                            if (status.isNotBlank()) {
+                                Text(
+                                    status,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = JetlinkTheme.colors.secondaryText,
+                                )
+                            }
+                        }
+                        RowDivider()
+                        SwitchRow("导航语音", voice, { AmapSdkNavi.setVoiceEnabled(it) })
+                        RowDivider()
+                        ActionRow(
+                            "结束导航",
+                            { AmapSdkNavi.stop() },
+                            color = JetlinkTheme.colors.bad,
+                            chevron = false,
+                        )
+                    }
+                }
+                NaviMapView(voice, Modifier.weight(1f).fillMaxWidth())
+            }
+            return@PushedScreen
+        }
         Column(
             Modifier
                 .padding(padding)
@@ -149,26 +205,71 @@ fun AmapNaviScreen(back: () -> Unit) {
                         ActionRow(label, { AmapSdkNavi.start(option.id) })
                     }
                 }
-                is AmapSdkNavi.State.Navigating -> FormSection("导航中") {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                        Text(current.dest.name, style = MaterialTheme.typography.bodyLarge)
-                        if (status.isNotBlank()) {
-                            Text(
-                                status,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = JetlinkTheme.colors.secondaryText,
-                            )
-                        }
-                    }
-                    RowDivider()
-                    ActionRow(
-                        "结束导航",
-                        { AmapSdkNavi.stop() },
-                        color = JetlinkTheme.colors.bad,
-                        chevron = false,
-                    )
-                }
+                is AmapSdkNavi.State.Navigating -> Unit // handled above
             }
         }
     }
+}
+
+/**
+ * The SDK's own navigation view: map, route, guidance arrow and
+ * remaining distance/time. Lifecycle follows the host; destroying
+ * the view does not stop navigation (background feeding continues).
+ */
+@Composable
+private fun NaviMapView(voice: Boolean, modifier: Modifier = Modifier) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var naviView by remember { mutableStateOf<AMapNaviView?>(null) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> naviView?.onResume()
+                Lifecycle.Event.ON_PAUSE -> naviView?.onPause()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            naviView?.onPause()
+            naviView?.onDestroy()
+            naviView = null
+        }
+    }
+    AndroidView(
+        modifier = modifier,
+        factory = { ctx ->
+            AMapNaviView(ctx).also { view ->
+                view.onCreate(null)
+                view.setAMapNaviViewListener(object : AMapNaviViewListener {
+                    override fun onNaviSetting() = Unit
+                    override fun onNaviCancel() = Unit
+                    override fun onNaviBackClick(): Boolean = false
+                    override fun onNaviMapMode(mode: Int) = Unit
+                    override fun onNaviTurnClick() = Unit
+                    override fun onNextRoadClick() = Unit
+                    override fun onScanViewButtonClick() = Unit
+                    override fun onLockMap(locked: Boolean) = Unit
+                    override fun onNaviViewLoaded() = Unit
+                    override fun onMapTypeChanged(type: Int) = Unit
+                    override fun onNaviViewShowMode(mode: Int) = Unit
+                    override fun onStopSpeaking() = Unit
+                    override fun onViewTypeChanged(type: com.amap.api.navi.AmapPageType) = Unit
+                    override fun onAMapNaviViewExit() = Unit
+                    override fun onStrategyChanged(strategy: Int) = Unit
+                    override fun onBroadcastModeChanged(mode: Int) = Unit
+                    override fun onDayAndNightModeChanged(mode: Int) = Unit
+                    override fun onScaleAutoChanged(auto: Boolean) = Unit
+                    override fun onListenToVoiceDuringCallChanged(listen: Boolean) = Unit
+                    override fun onControlMusicVolumeModeChanged(mode: Int) = Unit
+                    override fun onEagleChanged(show: Boolean) = Unit
+                    override fun onNaviRouteHighlightChange(routeId: Long, status: Int) = Unit
+                })
+                view.setUseInnerVoice(voice)
+                view.onResume()
+                naviView = view
+            }
+        },
+        update = { view -> view.setUseInnerVoice(voice) },
+    )
 }

@@ -76,6 +76,22 @@ object AmapSdkNavi {
     /** Live guidance line for the navigation screen. */
     val status: StateFlow<String> = _status
 
+    private val _voiceEnabled = MutableStateFlow(true)
+    /** Inner-voice guidance, on by default; toggle on the navi screen. */
+    val voiceEnabled: StateFlow<Boolean> = _voiceEnabled
+
+    /** Applies to background navigation and the AMapNaviView alike:
+     *  both speak through the same AMapNavi inner voice. */
+    fun setVoiceEnabled(enabled: Boolean) {
+        _voiceEnabled.value = enabled
+        try {
+            navi?.setUseInnerVoice(enabled)
+            if (enabled) navi?.startSpeak() else navi?.stopSpeak()
+        } catch (e: Throwable) {
+            Log.e(TAG, "setVoiceEnabled", e)
+        }
+    }
+
     /** Latest SDK guidance, same shape as the broadcast guide. */
     @Volatile
     var guide: AmapNavi.Guide? = null
@@ -121,7 +137,7 @@ object AmapSdkNavi {
         ensurePrivacy(context)
         return navi ?: AMapNavi.getInstance(context.applicationContext).also {
             it.addAMapNaviListener(listener)
-            it.setUseInnerVoice(true)
+            it.setUseInnerVoice(_voiceEnabled.value)
             navi = it
         }
     }
