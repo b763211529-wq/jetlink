@@ -2,6 +2,8 @@ package io.zoompilot.jetlink.server
 
 import android.content.Context
 import android.location.LocationManager
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.amap.api.location.AMapLocationClient
 import com.amap.api.maps.MapsInitializer
@@ -86,6 +88,11 @@ object AmapSdkNavi {
         private set
 
     private var navi: AMapNavi? = null
+    // Strong reference for the in-flight search: a local PoiSearch can
+    // be GC'd before its async callback, leaving 搜索中 forever.
+    private var activeSearch: PoiSearch? = null
+    private var searchGeneration = 0
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var dest: Poi? = null
 
     /** Privacy consent for each SDK, before any of its calls. */
@@ -139,7 +146,16 @@ object AmapSdkNavi {
             query.setLocation(com.amap.api.services.core.LatLonPoint(gcj.first, gcj.second))
             query.setDistanceSort(true)
         }
+        val generation = ++searchGeneration
         val search = PoiSearch(context.applicationContext, query)
+        activeSearch = search
+        // No callback at all (network/auth) must not spin forever.
+        mainHandler.postDelayed({
+            if (generation == searchGeneration && _state.value is State.Searching) {
+                Log.e(TAG, "poi search timeout, no callback")
+                _state.value = State.Failed("搜索超时无回调（网络或Key鉴权？）")
+            }
+        }, 15_000)
         search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
             override fun onPoiSearched(result: PoiResult, code: Int) = try {
                 onPoiSearchedInner(result, code)
@@ -148,8 +164,16 @@ object AmapSdkNavi {
             }
 
             private fun onPoiSearchedInner(result: PoiResult, code: Int) {
+                Log.i(TAG, "poi search callback code=$code")
                 if (code != 1000) {
-                    _state.value = State.Failed("搜索失败（$code）")
+                    val hint = when (code) {
+                        1008 -> "Key鉴权失败（包名/SHA1）"
+                        1009 -> "Key过期或配额"
+                        1012 -> "无权限/配额超限"
+                        1802, 1803, 1804, 1806 -> "网络不通"
+                        else -> ""
+                    }
+                    _state.value = State.Failed("搜索失败（$code $hint）".trim())
                     return
                 }
                 val pois = result.pois.mapNotNull { item: PoiItem ->
