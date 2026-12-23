@@ -99,7 +99,7 @@ fun AmapNaviScreen(back: () -> Unit) {
                         )
                     }
                 }
-                NaviMapView(voice, Modifier.weight(1f).fillMaxWidth())
+                NaviMapView(Modifier.weight(1f).fillMaxWidth())
             }
             return@PushedScreen
         }
@@ -213,7 +213,7 @@ fun AmapNaviScreen(back: () -> Unit) {
  * the view does not stop navigation (background feeding continues).
  */
 @Composable
-private fun NaviMapView(voice: Boolean, modifier: Modifier = Modifier) {
+private fun NaviMapView(modifier: Modifier = Modifier) {
     AndroidView(
         modifier = modifier,
         factory = { ctx ->
@@ -243,11 +243,10 @@ private fun NaviMapView(voice: Boolean, modifier: Modifier = Modifier) {
                     override fun onEagleChanged(show: Boolean) = Unit
                     override fun onNaviRouteHighlightChange(routeId: Long, status: Int) = Unit
                 })
-                view.setUseInnerVoice(voice)
                 view.onResume()
             }
         },
-        update = { view -> view.setUseInnerVoice(voice) },
+        update = { },
         onRelease = { view ->
             view.onPause()
             view.onDestroy()
