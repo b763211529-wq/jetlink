@@ -86,6 +86,8 @@ android {
             excludes += "**/libQnnDspV66Stub.so"
             excludes += "**/libQnnHtpV68Skel.so"
             excludes += "**/libQnnHtpV68Stub.so"
+            // The Amap SDK jar and the Swift build both ship libc++_shared.so.
+            pickFirsts += "**/libc++_shared.so"
         }
     }
 

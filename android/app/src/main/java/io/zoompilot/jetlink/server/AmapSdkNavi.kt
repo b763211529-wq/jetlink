@@ -116,7 +116,7 @@ object AmapSdkNavi {
         lastFix(context)?.let { (lat, lon) ->
             val gcj = wgsToGcj(lat, lon)
             query.setLocation(com.amap.api.services.core.LatLonPoint(gcj.first, gcj.second))
-            query.isDistanceSort = true
+            query.setDistanceSort(true)
         }
         val search = PoiSearch(context.applicationContext, query)
         search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
