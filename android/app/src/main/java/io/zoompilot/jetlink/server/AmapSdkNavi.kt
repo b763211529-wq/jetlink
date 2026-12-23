@@ -10,6 +10,7 @@ import com.amap.api.maps.MapsInitializer
 import com.amap.api.maps.model.LatLng
 import com.amap.api.navi.AMapNavi
 import com.amap.api.navi.AMapNaviListener
+import com.amap.api.navi.NaviSetting
 import com.amap.api.navi.enums.NaviType
 import com.amap.api.navi.enums.PathPlanningStrategy
 import com.amap.api.navi.model.AMapCalcRouteResult
@@ -105,6 +106,10 @@ object AmapSdkNavi {
         ServiceSettings.updatePrivacyAgree(context, true)
         AMapLocationClient.updatePrivacyShow(context, true, true)
         AMapLocationClient.updatePrivacyAgree(context, true)
+        // The navi SDK has its own consent, required before
+        // AMapNavi.getInstance; without it navi silently does nothing.
+        NaviSetting.updatePrivacyShow(context, true, true)
+        NaviSetting.updatePrivacyAgree(context, true)
     }
 
     private fun ensureInit(context: Context): AMapNavi {
@@ -140,6 +145,7 @@ object AmapSdkNavi {
         val query = PoiSearch.Query(keyword, "", "")
         query.pageSize = 20
         query.pageNum = 1
+        query.cityLimit = false
         // Sort by distance from here when a fix is known (GCJ-02).
         lastFix(context)?.let { (lat, lon) ->
             val gcj = wgsToGcj(lat, lon)
@@ -215,7 +221,16 @@ object AmapSdkNavi {
             start, end, emptyList(),
             PathPlanningStrategy.DRIVING_MULTIPLE_ROUTES_DEFAULT,
         )
-        if (!ok) _state.value = State.Failed("路线规划启动失败")
+        if (!ok) {
+            _state.value = State.Failed("路线规划启动失败")
+            return
+        }
+        mainHandler.postDelayed({
+            if (_state.value is State.Planning) {
+                Log.e(TAG, "route planning timeout, no callback")
+                _state.value = State.Failed("路线规划超时无回调（网络或Key鉴权？）")
+            }
+        }, 20_000)
     }
 
     /** Picks a planned route and starts background GPS navigation. */

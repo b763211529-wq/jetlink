@@ -16,3 +16,9 @@
 # NoSuchMethodError NativeNui.onFileTransEventCallback_ on first use.
 -keep class com.alibaba.idst.nui.** { *; }
 -keep class com.amap.api.** { *; }
+# Official Amap keep list (navi/location/search docs).
+-keep class com.amap.api.location.** { *; }
+-keep class com.amap.api.navi.** { *; }
+-keep class com.amap.api.maps.** { *; }
+-keep class com.amap.api.services.** { *; }
+-keep class com.autonavi.aps.amapapi.model.** { *; }
