@@ -88,16 +88,20 @@ object AmapSdkNavi {
     private var navi: AMapNavi? = null
     private var dest: Poi? = null
 
-    private fun ensureInit(context: Context): AMapNavi {
-        // SDK compliance: privacy shown and agreed before any SDK call.
+    /** Privacy consent for each SDK, before any of its calls. */
+    private fun ensurePrivacy(context: Context) {
         // The user reaching the 高德导航 screen is the agreement point;
-        // the screen says so.
+        // the screen says so. Each SDK records consent separately.
         MapsInitializer.updatePrivacyShow(context, true, true)
         MapsInitializer.updatePrivacyAgree(context, true)
         ServiceSettings.updatePrivacyShow(context, true, true)
         ServiceSettings.updatePrivacyAgree(context, true)
         AMapLocationClient.updatePrivacyShow(context, true, true)
         AMapLocationClient.updatePrivacyAgree(context, true)
+    }
+
+    private fun ensureInit(context: Context): AMapNavi {
+        ensurePrivacy(context)
         return navi ?: AMapNavi.getInstance(context.applicationContext).also {
             it.addAMapNaviListener(listener)
             it.setUseInnerVoice(true)
@@ -105,9 +109,26 @@ object AmapSdkNavi {
         }
     }
 
+    /** SDK failures show on screen instead of taking the app down. */
+    private fun fail(what: String, e: Throwable) {
+        Log.e(TAG, what, e)
+        _state.value = State.Failed("$what：${e.javaClass.simpleName} ${e.message ?: ""}".trim())
+    }
+
     fun search(context: Context, keyword: String) {
         if (keyword.isBlank()) return
-        ensureInit(context)
+        // Search needs only the search SDK; creating AMapNavi here
+        // loaded the navi native libraries on the search tap, and a
+        // failure there crashed before any search happened.
+        try {
+            searchInner(context, keyword)
+        } catch (e: Throwable) {
+            fail("搜索失败", e)
+        }
+    }
+
+    private fun searchInner(context: Context, keyword: String) {
+        ensurePrivacy(context)
         _state.value = State.Searching
         val query = PoiSearch.Query(keyword, "", "")
         query.pageSize = 20
@@ -120,7 +141,13 @@ object AmapSdkNavi {
         }
         val search = PoiSearch(context.applicationContext, query)
         search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
-            override fun onPoiSearched(result: PoiResult, code: Int) {
+            override fun onPoiSearched(result: PoiResult, code: Int) = try {
+                onPoiSearchedInner(result, code)
+            } catch (e: Throwable) {
+                fail("搜索失败", e)
+            }
+
+            private fun onPoiSearchedInner(result: PoiResult, code: Int) {
                 if (code != 1000) {
                     _state.value = State.Failed("搜索失败（$code）")
                     return
@@ -144,7 +171,13 @@ object AmapSdkNavi {
         search.searchPOIAsyn()
     }
 
-    fun plan(context: Context, poi: Poi) {
+    fun plan(context: Context, poi: Poi) = try {
+        planInner(context, poi)
+    } catch (e: Throwable) {
+        fail("路线规划失败", e)
+    }
+
+    private fun planInner(context: Context, poi: Poi) {
         val amapNavi = ensureInit(context)
         dest = poi
         _state.value = State.Planning
@@ -162,7 +195,13 @@ object AmapSdkNavi {
     }
 
     /** Picks a planned route and starts background GPS navigation. */
-    fun start(routeId: Int) {
+    fun start(routeId: Int) = try {
+        startInner(routeId)
+    } catch (e: Throwable) {
+        fail("启动导航失败", e)
+    }
+
+    private fun startInner(routeId: Int) {
         val amapNavi = navi ?: return
         val poi = dest ?: return
         if (!amapNavi.selectRouteId(routeId)) {
@@ -179,7 +218,11 @@ object AmapSdkNavi {
     }
 
     fun stop() {
-        navi?.stopNavi()
+        try {
+            navi?.stopNavi()
+        } catch (e: Throwable) {
+            Log.e(TAG, "stopNavi", e)
+        }
         guide = null
         routePoints = emptyList()
         routeVersion++
