@@ -3,8 +3,6 @@ package io.zoompilot.jetlink.server
 import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.json.JSONArray
-import org.json.JSONObject
 
 /**
  * Amap (Gaode) navigation guidance from its standard broadcast,
@@ -41,10 +39,10 @@ object AmapNavi {
         /** The manoeuvre as JSON for Native.navigation, traveled = 0. */
         fun maneuversJson(): String? {
             val (type, modifier) = maneuver(icon) ?: return null
-            return JSONArray().put(
-                JSONObject().put("type", type).put("modifier", modifier)
-                    .put("distance", segRemainDis)
-            ).toString()
+            // Hand-built: type/modifier are our own constants, and this
+            // keeps the parser unit-testable without org.json.
+            return "[{\"type\":\"$type\",\"modifier\":\"$modifier\"," +
+                "\"distance\":$segRemainDis}]"
         }
     }
 

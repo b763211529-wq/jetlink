@@ -1,6 +1,5 @@
 package io.zoompilot.jetlink.server
 
-import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -50,10 +49,9 @@ class AmapNaviTest {
         assertEquals("长江路", guide.nextRoadName)
         assertTrue(guide.fresh(11_999))
         assertFalse(guide.fresh(12_001))
-        val maneuvers = JSONArray(guide.maneuversJson())
-        assertEquals("turn", maneuvers.getJSONObject(0).getString("type"))
-        assertEquals("right", maneuvers.getJSONObject(0).getString("modifier"))
-        assertEquals(500.0, maneuvers.getJSONObject(0).getDouble("distance"), 0.0)
+        assertEquals(
+            "[{\"type\":\"turn\",\"modifier\":\"right\",\"distance\":500.0}]",
+            guide.maneuversJson())
     }
 
     @Test
