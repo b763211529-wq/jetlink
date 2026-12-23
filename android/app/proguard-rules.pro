@@ -8,3 +8,6 @@
 -keep class com.autonavi.** { *; }
 -keep class com.amap.location.** { *; }
 -keep class com.amap.api.col.** { *; }
+-dontwarn com.amap.**
+-dontwarn com.autonavi.**
+-dontwarn com.alibaba.**

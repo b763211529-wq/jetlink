@@ -120,8 +120,8 @@ object AmapSdkNavi {
         }
         val search = PoiSearch(context.applicationContext, query)
         search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
-            override fun onPoiSearched(result: PoiResult?, code: Int) {
-                if (code != 1000 || result == null) {
+            override fun onPoiSearched(result: PoiResult, code: Int) {
+                if (code != 1000) {
                     _state.value = State.Failed("搜索失败（$code）")
                     return
                 }
@@ -139,7 +139,7 @@ object AmapSdkNavi {
                 _state.value = if (pois.isEmpty()) State.Failed("没搜到") else State.Results(pois)
             }
 
-            override fun onPoiItemSearched(item: PoiItem?, code: Int) = Unit
+            override fun onPoiItemSearched(item: PoiItem, code: Int) = Unit
         })
         search.searchPOIAsyn()
     }
@@ -300,23 +300,23 @@ object AmapSdkNavi {
         override fun onReCalculateRouteForTrafficJam() = Unit
         override fun onArrivedWayPoint(wayId: Int) = Unit
         override fun onGpsOpenStatus(open: Boolean) = Unit
-        override fun updateCameraInfo(cameras: Array<AMapNaviCameraInfo>?) = Unit
+        override fun updateCameraInfo(cameras: Array<AMapNaviCameraInfo>) = Unit
         override fun updateIntervalCameraInfo(
-            start: AMapNaviCameraInfo?, end: AMapNaviCameraInfo?, status: Int,
+            start: AMapNaviCameraInfo, end: AMapNaviCameraInfo, status: Int,
         ) = Unit
-        override fun onServiceAreaUpdate(areas: Array<AMapServiceAreaInfo>?) = Unit
-        override fun showCross(cross: AMapNaviCross?) = Unit
+        override fun onServiceAreaUpdate(areas: Array<AMapServiceAreaInfo>) = Unit
+        override fun showCross(cross: AMapNaviCross) = Unit
         override fun hideCross() = Unit
-        override fun showModeCross(cross: AMapModelCross?) = Unit
+        override fun showModeCross(cross: AMapModelCross) = Unit
         override fun hideModeCross() = Unit
-        override fun showLaneInfo(lanes: Array<AMapLaneInfo>?, laneBackground: ByteArray?, laneSelect: ByteArray?) = Unit
-        override fun showLaneInfo(lane: AMapLaneInfo?) = Unit
+        override fun showLaneInfo(lanes: Array<AMapLaneInfo>, laneBackground: ByteArray, laneSelect: ByteArray) = Unit
+        override fun showLaneInfo(lane: AMapLaneInfo) = Unit
         override fun hideLaneInfo() = Unit
         override fun notifyParallelRoad(type: Int) = Unit
-        override fun OnUpdateTrafficFacility(facilities: Array<AMapNaviTrafficFacilityInfo>?) = Unit
-        override fun OnUpdateTrafficFacility(facility: AMapNaviTrafficFacilityInfo?) = Unit
-        override fun updateAimlessModeStatistics(stat: AimLessModeStat?) = Unit
-        override fun updateAimlessModeCongestionInfo(info: AimLessModeCongestionInfo?) = Unit
+        override fun OnUpdateTrafficFacility(facilities: Array<AMapNaviTrafficFacilityInfo>) = Unit
+        override fun OnUpdateTrafficFacility(facility: AMapNaviTrafficFacilityInfo) = Unit
+        override fun updateAimlessModeStatistics(stat: AimLessModeStat) = Unit
+        override fun updateAimlessModeCongestionInfo(info: AimLessModeCongestionInfo) = Unit
         override fun onPlayRing(type: Int) = Unit
         override fun onCalculateRouteSuccess(result: AMapCalcRouteResult) {
             // Yaw/traffic replans land here while navigating: keep the
@@ -332,7 +332,7 @@ object AmapSdkNavi {
                 _state.value = State.Failed("路线规划失败（${result.errorCode}）")
             }
         }
-        override fun onNaviRouteNotify(data: AMapNaviRouteNotifyData?) = Unit
+        override fun onNaviRouteNotify(data: AMapNaviRouteNotifyData) = Unit
         override fun onGpsSignalWeak(weak: Boolean) = Unit
     }
 
