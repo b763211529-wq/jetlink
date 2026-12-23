@@ -97,6 +97,7 @@ class SettingsActions(
     val update: ((SettingsValues) -> SettingsValues) -> Unit = {},
     val openConnect: () -> Unit = {},
     val openLogs: () -> Unit = {},
+    val openAmapNavi: () -> Unit = {},
     val stopServer: () -> Unit = {},
     val startServer: () -> Unit = {},
     val restartServer: () -> Unit = {},
@@ -108,7 +109,7 @@ class SettingsActions(
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(graph: AppGraph, openConnect: () -> Unit, openLogs: () -> Unit) {
+fun SettingsScreen(graph: AppGraph, openConnect: () -> Unit, openLogs: () -> Unit, openAmapNavi: () -> Unit = {}) {
     val context = LocalContext.current
     val values by graph.settings.values.collectAsStateWithLifecycle()
     val snapshot by graph.server.snapshot.collectAsStateWithLifecycle()
@@ -135,6 +136,7 @@ fun SettingsScreen(graph: AppGraph, openConnect: () -> Unit, openLogs: () -> Uni
         update = graph.settings::update,
         openConnect = openConnect,
         openLogs = openLogs,
+        openAmapNavi = openAmapNavi,
         stopServer = { ServerService.start(context, ServerService.ACTION_STOP) },
         startServer = { ServerService.start(context) },
         restartServer = { graph.restartServer(context) },
@@ -173,6 +175,8 @@ fun SettingsContent(values: SettingsValues, info: SettingsInfo, actions: Setting
         }
         FormSection("导航地图", footer = { FormFooter("用手机 GPS 和 OpenStreetMap 道路渲染 n16 的 nav_map 输入；高德开导航时直接听其广播喂入 navigation（优先）；或填目的地经纬度用 OSRM 规划路线并在地图上叠加。无路线时两输入为零，与训练分布一致；关闭或无定位时也为零。") }) {
             SwitchRow("喂入 nav_map", values.navMap, { on -> actions.update { it.copy(navMap = on) } })
+            RowDivider()
+            ActionRow("高德导航（内置）", actions.openAmapNavi)
             RowDivider()
             DestinationRow(values, actions)
             RowDivider()

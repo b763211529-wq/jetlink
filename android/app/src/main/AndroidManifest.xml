@@ -27,6 +27,9 @@
          around the car. Optional; without it nav_map stages zeros. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <!-- The Amap SDK's location and network checks. -->
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
 
     <application
         android:name=".JetlinkApp"
@@ -36,6 +39,12 @@
         android:roundIcon="@mipmap/ic_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.Jetlink">
+
+        <!-- Amap SDK key, bound to this package and the platform test
+             signing key the APK is re-signed with. -->
+        <meta-data
+            android:name="com.amap.api.v2.apikey"
+            android:value="34e926207ede6e09912aa23994198f30" />
 
         <!-- The FastRPC library the QNN provider reaches the NPU through. -->
         <uses-native-library android:name="libcdsprpc.so" android:required="false" />

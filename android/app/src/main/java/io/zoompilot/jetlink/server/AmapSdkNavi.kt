@@ -1,0 +1,382 @@
+package io.zoompilot.jetlink.server
+
+import android.content.Context
+import android.location.LocationManager
+import android.util.Log
+import com.amap.api.location.AMapLocationClient
+import com.amap.api.maps.MapsInitializer
+import com.amap.api.maps.model.LatLng
+import com.amap.api.navi.AMapNavi
+import com.amap.api.navi.AMapNaviListener
+import com.amap.api.navi.enums.NaviType
+import com.amap.api.navi.enums.PathPlanningStrategy
+import com.amap.api.navi.model.AMapCalcRouteResult
+import com.amap.api.navi.model.AMapLaneInfo
+import com.amap.api.navi.model.AMapModelCross
+import com.amap.api.navi.model.AMapNaviCameraInfo
+import com.amap.api.navi.model.AMapNaviCross
+import com.amap.api.navi.model.AMapNaviLocation
+import com.amap.api.navi.model.AMapNaviRouteNotifyData
+import com.amap.api.navi.model.AMapNaviTrafficFacilityInfo
+import com.amap.api.navi.model.AMapServiceAreaInfo
+import com.amap.api.navi.model.AimLessModeCongestionInfo
+import com.amap.api.navi.model.AimLessModeStat
+import com.amap.api.navi.model.NaviInfo
+import com.amap.api.navi.model.NaviPoi
+import com.amap.api.services.core.PoiItem
+import com.amap.api.services.core.ServiceSettings
+import com.amap.api.services.poisearch.PoiResult
+import com.amap.api.services.poisearch.PoiSearch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Built-in Amap navigation (map+navi+location+search SDK, key in the
+ * manifest): POI search, drive-route planning, background GPS
+ * navigation. Guidance callbacks become the same [AmapNavi.Guide]
+ * the broadcast path produces, so both feed the 47-wide navigation
+ * input through one mapping; [NavMapSource] takes whichever guide
+ * is newer. Unlike the broadcast, the SDK also has the route
+ * geometry, which overlays nav_map (converted GCJ-02 to WGS-84).
+ *
+ * Nothing here runs until the user opens the 高德导航 screen:
+ * privacy consent is recorded then, per the SDK's compliance flow.
+ */
+object AmapSdkNavi {
+    private const val TAG = "JetlinkAmapSdk"
+
+    data class Poi(val name: String, val address: String, val lat: Double, val lon: Double, val id: String)
+    data class RouteOption(val id: Int, val lengthM: Int, val timeS: Int, val label: String)
+
+    sealed interface State {
+        data object Idle : State
+        data object Searching : State
+        data class Results(val pois: List<Poi>) : State
+        data object Planning : State
+        data class Routes(val dest: Poi, val options: List<RouteOption>) : State
+        data class Navigating(val dest: Poi) : State
+        data class Failed(val message: String) : State
+    }
+
+    private val _state = MutableStateFlow<State>(State.Idle)
+    val state: StateFlow<State> = _state
+
+    private val _status = MutableStateFlow("")
+    /** Live guidance line for the navigation screen. */
+    val status: StateFlow<String> = _status
+
+    /** Latest SDK guidance, same shape as the broadcast guide. */
+    @Volatile
+    var guide: AmapNavi.Guide? = null
+        private set
+
+    /** Selected route geometry in WGS-84, for the nav_map overlay. */
+    @Volatile
+    var routePoints: List<Pair<Double, Double>> = emptyList()
+        private set
+
+    /** Bumped whenever [routePoints] changes, so NavMapSource re-snaps. */
+    @Volatile
+    var routeVersion: Int = 0
+        private set
+
+    private var navi: AMapNavi? = null
+    private var dest: Poi? = null
+
+    private fun ensureInit(context: Context): AMapNavi {
+        // SDK compliance: privacy shown and agreed before any SDK call.
+        // The user reaching the 高德导航 screen is the agreement point;
+        // the screen says so.
+        MapsInitializer.updatePrivacyShow(context, true, true)
+        MapsInitializer.updatePrivacyAgree(context, true)
+        ServiceSettings.updatePrivacyShow(context, true, true)
+        ServiceSettings.updatePrivacyAgree(context, true)
+        AMapLocationClient.updatePrivacyShow(context, true, true)
+        AMapLocationClient.updatePrivacyAgree(context, true)
+        return navi ?: AMapNavi.getInstance(context.applicationContext).also {
+            it.addAMapNaviListener(listener)
+            it.setUseInnerVoice(true)
+            navi = it
+        }
+    }
+
+    fun search(context: Context, keyword: String) {
+        if (keyword.isBlank()) return
+        ensureInit(context)
+        _state.value = State.Searching
+        val query = PoiSearch.Query(keyword, "", "")
+        query.pageSize = 20
+        query.pageNum = 1
+        // Sort by distance from here when a fix is known (GCJ-02).
+        lastFix(context)?.let { (lat, lon) ->
+            val gcj = wgsToGcj(lat, lon)
+            query.setLocation(com.amap.api.services.core.LatLonPoint(gcj.first, gcj.second))
+            query.isDistanceSort = true
+        }
+        val search = PoiSearch(context.applicationContext, query)
+        search.setOnPoiSearchListener(object : PoiSearch.OnPoiSearchListener {
+            override fun onPoiSearched(result: PoiResult?, code: Int) {
+                if (code != 1000 || result == null) {
+                    _state.value = State.Failed("搜索失败（$code）")
+                    return
+                }
+                val pois = result.pois.mapNotNull { item: PoiItem ->
+                    val point = item.latLonPoint ?: return@mapNotNull null
+                    Poi(
+                        name = item.title ?: "",
+                        address = listOfNotNull(item.cityName, item.adName, item.snippet)
+                            .filter { it.isNotBlank() }.joinToString(" "),
+                        lat = point.latitude,
+                        lon = point.longitude,
+                        id = item.poiId ?: "",
+                    )
+                }
+                _state.value = if (pois.isEmpty()) State.Failed("没搜到") else State.Results(pois)
+            }
+
+            override fun onPoiItemSearched(item: PoiItem?, code: Int) = Unit
+        })
+        search.searchPOIAsyn()
+    }
+
+    fun plan(context: Context, poi: Poi) {
+        val amapNavi = ensureInit(context)
+        dest = poi
+        _state.value = State.Planning
+        val end = NaviPoi(poi.name, LatLng(poi.lat, poi.lon), poi.id)
+        val start = lastFix(context)?.let { (lat, lon) ->
+            val gcj = wgsToGcj(lat, lon)
+            NaviPoi("当前位置", LatLng(gcj.first, gcj.second), "")
+        }
+        // A null start lets the SDK locate itself.
+        val ok = amapNavi.calculateDriveRoute(
+            start, end, emptyList(),
+            PathPlanningStrategy.DRIVING_MULTIPLE_ROUTES_DEFAULT,
+        )
+        if (!ok) _state.value = State.Failed("路线规划启动失败")
+    }
+
+    /** Picks a planned route and starts background GPS navigation. */
+    fun start(routeId: Int) {
+        val amapNavi = navi ?: return
+        val poi = dest ?: return
+        if (!amapNavi.selectRouteId(routeId)) {
+            _state.value = State.Failed("选路线失败")
+            return
+        }
+        captureRouteGeometry(amapNavi)
+        if (amapNavi.startNavi(NaviType.GPS)) {
+            _state.value = State.Navigating(poi)
+            _status.value = "导航中：${poi.name}"
+        } else {
+            _state.value = State.Failed("启动导航失败")
+        }
+    }
+
+    fun stop() {
+        navi?.stopNavi()
+        guide = null
+        routePoints = emptyList()
+        routeVersion++
+        _status.value = ""
+        _state.value = State.Idle
+    }
+
+    private fun captureRouteGeometry(amapNavi: AMapNavi) {
+        val coords = amapNavi.naviPath?.coordList ?: return
+        routePoints = coords.map { gcjToWgs(it.latitude, it.longitude) }
+        routeVersion++
+        Log.i(TAG, "route geometry ${routePoints.size} points")
+    }
+
+    /** Last GPS/network fix in WGS-84, if the system has one. */
+    private fun lastFix(context: Context): Pair<Double, Double>? {
+        val manager = context.getSystemService(LocationManager::class.java) ?: return null
+        return try {
+            listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
+                .mapNotNull { manager.getLastKnownLocation(it) }
+                .maxByOrNull { it.time }
+                ?.let { it.latitude to it.longitude }
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
+    /**
+     * NaviInfo to the shared guide shape. The next-next manoeuvre
+     * comes from the guide list after the current step, mirroring
+     * the broadcast's NEXT_NEXT_TURN_ICON fall-through.
+     */
+    fun guideFrom(
+        iconType: Int,
+        curStepRetainDistance: Int,
+        nextRoadName: String?,
+        pathRetainDistance: Int,
+        nextNextIcon: Int,
+        nextSegLength: Int,
+        nowMs: Long,
+    ): AmapNavi.Guide = AmapNavi.Guide(
+        icon = iconType,
+        segRemainDis = curStepRetainDistance.toDouble(),
+        nextRoadName = nextRoadName ?: "",
+        routeRemainDis = pathRetainDistance.toDouble(),
+        atMs = nowMs,
+        nextNextIcon = nextNextIcon,
+        nextSegRemainDis = if (nextSegLength >= 0) nextSegLength.toDouble() else -1.0,
+    )
+
+    private val listener = object : AMapNaviListener {
+        override fun onNaviInfoUpdate(info: NaviInfo) {
+            val guides = navi?.naviGuideList ?: emptyList()
+            val next = guides.getOrNull(info.curStep + 1)
+            val parsed = guideFrom(
+                iconType = info.iconType,
+                curStepRetainDistance = info.curStepRetainDistance,
+                nextRoadName = info.nextRoadName,
+                pathRetainDistance = info.pathRetainDistance,
+                nextNextIcon = next?.iconType ?: 0,
+                nextSegLength = next?.length ?: -1,
+                nowMs = System.currentTimeMillis(),
+            )
+            guide = parsed
+            _status.value = "icon=${parsed.icon} ${parsed.segRemainDis.toInt()}m " +
+                "下一道路=${parsed.nextRoadName} 全程剩=${parsed.routeRemainDis.toInt()}m"
+            // Stage at once, like the broadcast receiver does, unless a
+            // newer broadcast guide is the one being fed.
+            val broadcast = AmapNavi.guide
+            if (broadcast == null || parsed.atMs >= broadcast.atMs) {
+                parsed.maneuversJson()?.let { Native.navigation(it, 0.0) }
+            }
+        }
+
+        override fun onCalculateRouteSuccess(ids: IntArray) {
+            val amapNavi = navi ?: return
+            val paths = amapNavi.naviPaths
+            val options = ids.mapNotNull { id ->
+                val path = paths[id] ?: return@mapNotNull null
+                RouteOption(id, path.allLength, path.allTime, path.labels ?: "")
+            }
+            val poi = dest ?: return
+            _state.value = if (options.isEmpty()) {
+                State.Failed("没规划出路线")
+            } else {
+                State.Routes(poi, options)
+            }
+        }
+
+        override fun onCalculateRouteFailure(code: Int) {
+            _state.value = State.Failed("路线规划失败（$code）")
+        }
+
+        override fun onArriveDestination() {
+            _status.value = "已到达"
+            guide = null
+        }
+
+        override fun onReCalculateRouteForYaw() {
+            // The SDK replans on its own; refresh the overlay when the
+            // new route lands via onCalculateRouteSuccess. While
+            // navigating that callback must not flip the screen back
+            // to route choice, so only geometry is recaptured there.
+            Log.i(TAG, "recalculate for yaw")
+        }
+
+        override fun onInitNaviFailure() {
+            _state.value = State.Failed("导航初始化失败（Key/签名？）")
+        }
+
+        override fun onInitNaviSuccess() = Unit
+        override fun onStartNavi(type: Int) = Unit
+        override fun onTrafficStatusUpdate() = Unit
+        override fun onLocationChange(location: AMapNaviLocation) = Unit
+        override fun onGetNavigationText(type: Int, text: String) = Unit
+        override fun onGetNavigationText(text: String) = Unit
+        override fun onEndEmulatorNavi() = Unit
+        override fun onReCalculateRouteForTrafficJam() = Unit
+        override fun onArrivedWayPoint(wayId: Int) = Unit
+        override fun onGpsOpenStatus(open: Boolean) = Unit
+        override fun updateCameraInfo(cameras: Array<AMapNaviCameraInfo>?) = Unit
+        override fun updateIntervalCameraInfo(
+            start: AMapNaviCameraInfo?, end: AMapNaviCameraInfo?, status: Int,
+        ) = Unit
+        override fun onServiceAreaUpdate(areas: Array<AMapServiceAreaInfo>?) = Unit
+        override fun showCross(cross: AMapNaviCross?) = Unit
+        override fun hideCross() = Unit
+        override fun showModeCross(cross: AMapModelCross?) = Unit
+        override fun hideModeCross() = Unit
+        override fun showLaneInfo(lanes: Array<AMapLaneInfo>?, laneBackground: ByteArray?, laneSelect: ByteArray?) = Unit
+        override fun showLaneInfo(lane: AMapLaneInfo?) = Unit
+        override fun hideLaneInfo() = Unit
+        override fun notifyParallelRoad(type: Int) = Unit
+        override fun OnUpdateTrafficFacility(facilities: Array<AMapNaviTrafficFacilityInfo>?) = Unit
+        override fun OnUpdateTrafficFacility(facility: AMapNaviTrafficFacilityInfo?) = Unit
+        override fun updateAimlessModeStatistics(stat: AimLessModeStat?) = Unit
+        override fun updateAimlessModeCongestionInfo(info: AimLessModeCongestionInfo?) = Unit
+        override fun onPlayRing(type: Int) = Unit
+        override fun onCalculateRouteSuccess(result: AMapCalcRouteResult) {
+            // Yaw/traffic replans land here while navigating: keep the
+            // overlay on the new geometry, keep the screen navigating.
+            if (_state.value is State.Navigating) {
+                navi?.let { captureRouteGeometry(it) }
+            } else {
+                onCalculateRouteSuccess(result.routeid)
+            }
+        }
+        override fun onCalculateRouteFailure(result: AMapCalcRouteResult) {
+            if (_state.value !is State.Navigating) {
+                _state.value = State.Failed("路线规划失败（${result.errorCode}）")
+            }
+        }
+        override fun onNaviRouteNotify(data: AMapNaviRouteNotifyData?) = Unit
+        override fun onGpsSignalWeak(weak: Boolean) = Unit
+    }
+
+    // GCJ-02 <-> WGS-84, the standard closed-form approximation
+    // (metre-level, plenty for a 256 m map at 1 m/px).
+    private const val A = 6378245.0
+    private const val EE = 0.00669342162296594323
+
+    private fun outOfChina(lat: Double, lon: Double): Boolean =
+        lon !in 72.004..137.8347 || lat !in 0.8293..55.8271
+
+    private fun transformLat(x: Double, y: Double): Double {
+        var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(y * PI) + 40.0 * sin(y / 3.0 * PI)) * 2.0 / 3.0
+        ret += (160.0 * sin(y / 12.0 * PI) + 320.0 * sin(y * PI / 30.0)) * 2.0 / 3.0
+        return ret
+    }
+
+    private fun transformLon(x: Double, y: Double): Double {
+        var ret = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * PI) + 20.0 * sin(2.0 * x * PI)) * 2.0 / 3.0
+        ret += (20.0 * sin(x * PI) + 40.0 * sin(x / 3.0 * PI)) * 2.0 / 3.0
+        ret += (150.0 * sin(x / 12.0 * PI) + 300.0 * sin(x / 30.0 * PI)) * 2.0 / 3.0
+        return ret
+    }
+
+    fun wgsToGcj(lat: Double, lon: Double): Pair<Double, Double> {
+        if (outOfChina(lat, lon)) return lat to lon
+        var dLat = transformLat(lon - 105.0, lat - 35.0)
+        var dLon = transformLon(lon - 105.0, lat - 35.0)
+        val radLat = lat / 180.0 * PI
+        var magic = sin(radLat)
+        magic = 1 - EE * magic * magic
+        val sqrtMagic = sqrt(magic)
+        dLat = dLat * 180.0 / ((A * (1 - EE)) / (magic * sqrtMagic) * PI)
+        dLon = dLon * 180.0 / (A / sqrtMagic * cos(radLat) * PI)
+        return (lat + dLat) to (lon + dLon)
+    }
+
+    fun gcjToWgs(lat: Double, lon: Double): Pair<Double, Double> {
+        if (outOfChina(lat, lon)) return lat to lon
+        // One fixed-point iteration on the forward transform.
+        val gcj = wgsToGcj(lat, lon)
+        return (lat * 2 - gcj.first) to (lon * 2 - gcj.second)
+    }
+}

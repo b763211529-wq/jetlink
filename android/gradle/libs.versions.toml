@@ -18,6 +18,9 @@ qnn-runtime = "2.53.0"
 # release as JL_LITERT_VERSION's Android value in
 # JetlinkKit/Sources/CLiteRt/include/jl_litert.h, which names the artifacts.
 litert = "2.4.2"
+# Amap navi+3dmap+location+search bundle, latest on Maven Central
+# (checked 2026-12-23; 11.3.300 is download-only so far).
+amap = "11.3.100_3dmap11.3.100_loc11.3.000_sea9.8.1"
 
 [libraries]
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "core-ktx" }
@@ -42,6 +45,7 @@ litert-gpu = { module = "com.google.ai.edge.litert:litert-gpu", version.ref = "l
 # The same release's Google Tensor dispatch library and on-device compiler plugin.
 litert-npu = { module = "com.google.ai.edge.litert:litert-npu-runtime-google-tensor", version.ref = "litert" }
 junit = { module = "junit:junit", version.ref = "junit" }
+amap-navi = { module = "com.amap.api:navi-3dmap-location-search", version.ref = "amap" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

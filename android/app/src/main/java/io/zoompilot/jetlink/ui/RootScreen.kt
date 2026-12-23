@@ -46,6 +46,7 @@ import io.zoompilot.jetlink.ui.benchmark.BenchmarkScreen
 import io.zoompilot.jetlink.ui.benchmark.BenchmarkText
 import io.zoompilot.jetlink.ui.logs.LogsScreen
 import io.zoompilot.jetlink.ui.models.ModelsScreen
+import io.zoompilot.jetlink.ui.navi.AmapNaviScreen
 import io.zoompilot.jetlink.ui.settings.ConnectHelpScreen
 import io.zoompilot.jetlink.ui.settings.SettingsScreen
 import io.zoompilot.jetlink.ui.status.StatusScreen
@@ -64,7 +65,7 @@ enum class Tab(val title: String, val icon: ImageVector) {
 }
 
 /** A screen pushed over the tabs. */
-enum class Pushed { Logs, Connect }
+enum class Pushed { Logs, Connect, AmapNavi }
 
 /** `-e tab models` and the like: the tab, and the screen pushed over it for logs and connect. */
 fun initialTab(name: String?, launchBenchmark: Int?): Tab = when (name) {
@@ -136,11 +137,12 @@ fun RootScreen(graph: AppGraph, initialTab: String?, launchBenchmark: Int?) {
             when (pushed) {
                 Pushed.Logs -> LogsScreen(graph, back)
                 Pushed.Connect -> ConnectHelpScreen(back)
+                Pushed.AmapNavi -> AmapNaviScreen(back)
                 null -> when (tab) {
                     Tab.Status -> StatusScreen(graph, status, openModels = { tab = Tab.Models }, openLogs = { pushed = Pushed.Logs })
                     Tab.Models -> ModelsScreen(graph)
                     Tab.Benchmark -> BenchmarkScreen(graph)
-                    Tab.Settings -> SettingsScreen(graph, openConnect = { pushed = Pushed.Connect }, openLogs = { pushed = Pushed.Logs })
+                    Tab.Settings -> SettingsScreen(graph, openConnect = { pushed = Pushed.Connect }, openLogs = { pushed = Pushed.Logs }, openAmapNavi = { pushed = Pushed.AmapNavi })
                 }
             }
         }

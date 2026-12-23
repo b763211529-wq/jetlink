@@ -137,6 +137,8 @@ dependencies {
     implementation(libs.compose.material.icons)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    // Built-in Amap map/navigation/search SDK (key in the manifest).
+    implementation(libs.amap.navi)
     // libonnxruntime.so with the QNN provider, and the QNN runtime's libraries
     implementation(libs.onnxruntime.qnn)
     debugImplementation(libs.compose.ui.tooling)

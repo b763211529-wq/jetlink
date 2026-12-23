@@ -73,7 +73,8 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
             val now = System.currentTimeMillis()
             val guide = AmapNavi.parse(map, now)
             AmapNavi.note(map, now)
-            if (guide != null && guide.fresh(now)) {
+            val sdk = AmapSdkNavi.guide
+            if (guide != null && guide.fresh(now) && (sdk == null || guide.atMs >= sdk.atMs)) {
                 guide.maneuversJson()?.let { Native.navigation(it, 0.0) }
             }
         }
@@ -145,16 +146,61 @@ class NavMapSource(private val context: Context, private val scope: CoroutineSco
         Native.navigationClear()
     }
 
+    // SDK route snap cache, rebuilt when the selected route changes.
+    private var sdkSnap: RouteSnap? = null
+    private var sdkSnapVersion = -1
+    private var sdkGeometry: JSONArray? = null
+
     override fun onLocationChanged(location: Location) {
         if (location.hasBearing() && location.speed > 1f) bearing = location.bearing
-        val guide = AmapNavi.guide
-        if (guide != null && guide.fresh(System.currentTimeMillis())) {
+        val now = System.currentTimeMillis()
+        // Broadcast (car-edition Amap app) and built-in SDK navigation
+        // produce the same guide shape; whichever spoke last wins.
+        val broadcast = AmapNavi.guide?.takeIf { it.fresh(now) }
+        val sdk = AmapSdkNavi.guide?.takeIf { it.fresh(now) }
+        val guide = listOfNotNull(broadcast, sdk).maxByOrNull { it.atMs }
+        if (guide != null) {
             // Amap is navigating: its manoeuvre wins over the OSRM
-            // route. No route geometry in the broadcast, so the map
-            // is roads at the GPS pose with no overlay.
-            roads?.let {
-                Native.navMap(it.toString(), "[]",
-                    location.latitude, location.longitude, bearing.toDouble())
+            // route. The broadcast has no route geometry (roads at
+            // the GPS pose, no overlay); the SDK route overlays and
+            // snaps the pose like the OSRM route does.
+            if (guide === sdk && AmapSdkNavi.routePoints.size >= 2) {
+                if (sdkSnapVersion != AmapSdkNavi.routeVersion) {
+                    sdkSnapVersion = AmapSdkNavi.routeVersion
+                    sdkSnap = RouteSnap(AmapSdkNavi.routePoints)
+                    sdkGeometry = JSONArray().also { geometry ->
+                        AmapSdkNavi.routePoints.forEach { (lat, lon) ->
+                            geometry.put(JSONArray().put(lat).put(lon))
+                        }
+                    }
+                }
+                val pose = sdkSnap?.let { snap ->
+                    val ageSeconds = ((now - location.time) / 1000.0).coerceIn(0.0, 2.0)
+                    val speed = if (location.hasSpeed()) location.speed.toDouble() else 0.0
+                    snap.update(
+                        location.latitude, location.longitude,
+                        advance = speed * ageSeconds,
+                        bearingDegrees = if (location.hasBearing()) location.bearing.toDouble() else null,
+                        speed = speed)
+                }
+                if (pose != null) {
+                    roads?.let {
+                        Native.navMap(it.toString(), sdkGeometry.toString(),
+                            pose.latitude, pose.longitude, pose.heading)
+                    }
+                } else {
+                    // Off the SDK route (replan pending): roads at the
+                    // GPS pose rather than expiring the map.
+                    roads?.let {
+                        Native.navMap(it.toString(), sdkGeometry.toString(),
+                            location.latitude, location.longitude, bearing.toDouble())
+                    }
+                }
+            } else {
+                roads?.let {
+                    Native.navMap(it.toString(), "[]",
+                        location.latitude, location.longitude, bearing.toDouble())
+                }
             }
             guide.maneuversJson()?.let { Native.navigation(it, 0.0) }
             maybeFetchRoads(location)
