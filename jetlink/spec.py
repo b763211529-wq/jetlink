@@ -61,9 +61,11 @@ STATE_OUTPUT_PREFIX = 'next_'
 # what each layout consumes itself; every other input is an extra input
 STATEFUL_INPUTS = frozenset({STATEFUL_FRAME, 'desire', 'traffic_convention', 'action_t'})
 QUEUED_INPUTS = frozenset({'img', 'big_img', 'features_buffer', 'desire_pulse', 'traffic_convention', 'action_t'})
-# Inputs the server feeds as zeros: the comma's modeld makes no value for
-# them yet (newer navigation inputs), and the graph takes them all the same
-ZERO_INPUTS = frozenset({'nav_map', 'navigation'})
+# Inputs the server feeds as zeros, never from the wire
+ZERO_INPUTS = frozenset()
+# Navigation inputs ride the packed buffer from the comma, appended after
+# the stock scalars in this fixed order (author/OP layout)
+NAV_INPUTS = ('nav_map', 'navigation')
 # An extra input is conditioning, a few floats a frame. Anything bigger (a
 # camera frame, a new queue) needs code that knows what it is, so the model is
 # refused rather than packed as floats
@@ -104,7 +106,7 @@ class ModelSpec:
   def extra_input_names(self) -> tuple[str, ...]:
     """The inputs this layout does not consume itself, in name order."""
     consumed = STATEFUL_INPUTS | set(self.state_pairs) if self.stateful else QUEUED_INPUTS
-    return tuple(sorted(n for n in self.input_shapes if n not in consumed and n not in ZERO_INPUTS))
+    return tuple(sorted(n for n in self.input_shapes if n not in consumed and n not in ZERO_INPUTS and n not in NAV_INPUTS))
 
   @property
   def unstaged_inputs(self) -> tuple[str, ...]:
@@ -169,8 +171,15 @@ class ModelSpec:
                **{n: (math.prod(self.input_shapes[n]),) for n in self.extra_inputs or ()}}
     if self.stateful:
       # the pulse is the graph's own input
-      return {'desire': (math.prod(self.input_shapes['desire']),), **scalars}
-    return {'desire': (self.input_shapes['desire_pulse'][2],), **scalars}
+      out = {'desire': (math.prod(self.input_shapes['desire']),), **scalars}
+    else:
+      out = {'desire': (self.input_shapes['desire_pulse'][2],), **scalars}
+    # nav inputs, in the fixed order the server's Queues stages them by
+    if 'nav_map' in self.input_shapes:
+      out['nav_map'] = tuple(self.input_shapes['nav_map'])
+    if 'navigation' in self.input_shapes:
+      out['navigation'] = tuple(self.input_shapes['navigation'])
+    return out
 
   @property
   def prev_feat_shape(self) -> tuple[int, int]:

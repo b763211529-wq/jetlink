@@ -39,6 +39,29 @@ struct SpecTests {
     #expect(stateful.inferRespBytes == Wire.inferRespSize + 4 * 48)
   }
 
+  /// The author/OP wire layout: nav_map and navigation ride the packed
+  /// buffer after the stock scalars, in that fixed order.
+  @Test("A nav model's packed layout carries nav_map and navigation from the wire")
+  func navPacked() {
+    let spec = ModelSpec(
+      sha256: "", nbytes: 0, frameSkip: 4,
+      inputShapes: [
+        NamedShape("new_img", [2, 6, 128, 256]), NamedShape("desire", [1, 8]),
+        NamedShape("traffic_convention", [1, 2]), NamedShape("action_t", [1, 2]),
+        NamedShape("nav_map", [1, 1, 256, 256]), NamedShape("navigation", [1, 47]),
+        NamedShape("state_feat_q", [128, 1, 16384]),
+      ], outputShapes: [NamedShape("outputs", [1, 18580]), NamedShape("next_state_feat_q", [128, 1, 16384])],
+      outputSlices: [], checkpoint: nil)
+    #expect(spec.packedShapes.map(\.name) == ["desire", "traffic_convention", "action_t", "nav_map", "navigation"])
+    #expect(spec.packedCount == 8 + 2 + 2 + 65536 + 47)
+    let layout = Dictionary(uniqueKeysWithValues: spec.packedLayout.map { ($0.name, $0.range) })
+    #expect(layout["nav_map"] == 12..<(12 + 65536))
+    #expect(layout["navigation"] == (12 + 65536)..<65595)
+    #expect(spec.extraInputs.isEmpty)
+    #expect(spec.zeroFilledInputs.isEmpty)
+    #expect(spec.oversizedInputs.isEmpty)
+  }
+
   /// Lebowski's pad is `slice(-2, None)`, which its sidecar and ENGINE_RESP
   /// carry as `[-2, null]`. `expected` is jetlink.spec's `to_dict` of this
   /// spec, `json.dumps(sort_keys=True, separators=(',', ':'))`.

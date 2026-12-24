@@ -18,9 +18,11 @@ public enum ModelConstants {
   /// What each layout consumes itself; every other input is an extra input.
   public static let statefulInputs = Set(Pinned.statefulInputs)
   public static let queuedInputs = Set(Pinned.queuedInputs)
-  /// Inputs the server feeds as zeros, never from the wire: the comma's
-  /// modeld produces no value for them (newer navigation inputs).
+  /// Inputs the server feeds as zeros, never from the wire.
   public static let zeroInputs = Set(Pinned.zeroInputs)
+  /// Navigation inputs ride the packed buffer from the comma, appended
+  /// after the stock scalars in this fixed order (author/OP layout).
+  public static let navInputs = ["nav_map", "navigation"]
   /// An extra input is conditioning, a few floats a frame; a bigger one needs
   /// code that knows what it is, and the model is refused.
   public static let maxExtraElements = Pinned.maxExtraElements
@@ -132,13 +134,11 @@ public struct ModelSpec: Sendable, Equatable {
 
   private var extraShapes: [NamedShape] {
     let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
-    return inputShapes.filter { !consumed.contains($0.name) && !ModelConstants.zeroInputs.contains($0.name) }
+    return inputShapes.filter { !consumed.contains($0.name) && !ModelConstants.zeroInputs.contains($0.name) && !ModelConstants.navInputs.contains($0.name) }
       .sorted { $0.name < $1.name }
   }
 
-  /// Inputs the server feeds as zeros itself, in name order: a graph shaped
-  /// like Cinque Terre V3 takes a navigation map and features the comma's
-  /// modeld does not make yet. The rest of the layout is unchanged.
+  /// Inputs the server feeds as zeros itself, in name order.
   public var zeroFilledInputs: [NamedShape] {
     let consumed = stateful ? ModelConstants.statefulInputs.union(statePairs.map(\.input)) : ModelConstants.queuedInputs
     return inputShapes.filter { ModelConstants.zeroInputs.contains($0.name) && !consumed.contains($0.name) }
@@ -185,18 +185,30 @@ public struct ModelSpec: Sendable, Equatable {
 
   /// The floats a frame sends after the image: compile_modeld's
   /// packed_npy_inputs less prev_feat, which the server keeps.
+  ///
+  /// A nav model's nav_map and navigation ride the same flat buffer when the
+  /// model declares them, appended after the stock scalars in a fixed order.
+  /// Both ends derive this layout from the same input_shapes, so the gating
+  /// and the order here must stay identical to the OP's spec.py packed_shapes.
   public var packedShapes: [NamedShape] {
     let scalars =
       [
         NamedShape("traffic_convention", input("traffic_convention") ?? []),
         NamedShape("action_t", input("action_t") ?? []),
       ] + extraShapes.map { NamedShape($0.name, [$0.count]) }
+    let base: [NamedShape]
     if stateful {
       // the pulse is the graph's own input
-      return [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars
+      base = [NamedShape("desire", [(input("desire") ?? []).reduce(1, *)])] + scalars
+    } else {
+      let dp = input("desire_pulse") ?? [0, 0, 0]
+      base = [NamedShape("desire", [dp.count > 2 ? dp[2] : 0])] + scalars
     }
-    let dp = input("desire_pulse") ?? [0, 0, 0]
-    return [NamedShape("desire", [dp.count > 2 ? dp[2] : 0])] + scalars
+    // nav inputs, in the fixed order the server's Queues stages them by
+    var nav: [NamedShape] = []
+    if let shape = input("nav_map") { nav.append(NamedShape("nav_map", shape)) }
+    if let shape = input("navigation") { nav.append(NamedShape("navigation", shape)) }
+    return base + nav
   }
 
   /// The hidden state a queued graph's server feeds back each frame, as floats.

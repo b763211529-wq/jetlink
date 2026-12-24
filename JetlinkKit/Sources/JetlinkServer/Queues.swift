@@ -366,7 +366,12 @@ final class PolicyQueues: FrameStaging {
     let packed = Dictionary(uniqueKeysWithValues: spec.packedLayout.map { ($0.name, $0.range) })
     gathers = try [(imgQueue, "img"), (bigImgQueue, "big_img"), (featQueue, "features_buffer")].map { ($0, try StagingTarget(engine, $1)) }
     desire = try StagingTarget(engine, "desire_pulse")
-    scalars = try (["traffic_convention", "action_t"] + spec.extraInputs).map { name in
+    // nav inputs stage like the stock scalars: a flat copy from the packed
+    // buffer, in the fixed order ModelSpec.packedShapes appends them.
+    var scalarNames = ["traffic_convention", "action_t"] + spec.extraInputs
+    if engine.inputs["nav_map"] != nil { scalarNames.append("nav_map") }
+    if engine.inputs["navigation"] != nil { scalarNames.append("navigation") }
+    scalars = try scalarNames.map { name in
       let target = try StagingTarget(engine, name)
       return (packed[name]!.lowerBound * 4, engine.inputs[name]!.count, target)
     }

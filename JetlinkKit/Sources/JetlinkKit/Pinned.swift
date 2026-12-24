@@ -112,7 +112,7 @@ public enum Pinned {
   /// jetlink.spec.QUEUED_INPUTS
   public static let queuedInputs: [String] = ["action_t", "big_img", "desire_pulse", "features_buffer", "img", "traffic_convention"]
   /// jetlink.spec.ZERO_INPUTS
-  public static let zeroInputs: [String] = ["nav_map", "navigation"]
+  public static let zeroInputs: [String] = []
   /// jetlink.spec.MAX_EXTRA_ELEMENTS
   public static let maxExtraElements: Int = 64
   /// JetlinkKit/Scripts/fixture-pins.txt: onnxruntime
